@@ -5,14 +5,15 @@
 from shared_client import client as bot_client
 from telethon import events
 from utils.func import (
+    get_bot_settings,
     get_premium_details,
     is_private_chat,
     get_display_name,
     get_user_data,
+    has_bot_access,
     invalidate_premium_cache,
     users_collection,
     premium_users_collection,
-    is_premium_user,
     utc_now,
     format_ist,
 )
@@ -38,14 +39,22 @@ async def stats_handler(event):
         total_users = await users_collection.count_documents({})
         logged_in = await users_collection.count_documents({"session_string": {"$exists": True, "$ne": ""}})
         custom_bots = await users_collection.count_documents({"bot_token": {"$exists": True, "$ne": ""}})
-        active_premium = await premium_users_collection.count_documents({"subscription_end": {"$gt": now}})
+        active_premium = await premium_users_collection.count_documents({
+            "subscription_end": {"$gt": now},
+            "verified_via": {"$ne": "shortener"},
+        })
+        active_freemium = await premium_users_collection.count_documents({
+            "subscription_end": {"$gt": now},
+            "verified_via": "shortener",
+        })
         active_batches = len(ACTIVE_USERS)
         await event.respond(
             "📊 **Bot Statistics**\n\n"
             f"👥 **Users in DB:** {total_users}\n"
             f"🔑 **Logged-in Users:** {logged_in}\n"
             f"🤖 **Custom Bots:** {custom_bots}\n"
-            f"💎 **Active Premium:** {active_premium}\n"
+            f"💎 **Active Premium (/add):** {active_premium}\n"
+            f"🔓 **Shortener Verified (Freemium):** {active_freemium}\n"
             f"⚙️ **Active Batches:** {active_batches}"
         )
     except Exception as e:
@@ -65,14 +74,21 @@ async def status_handler(event):
     session_active = bool(user_data and user_data.get("session_string"))
     bot_active = bool(user_data and user_data.get("bot_token"))
 
+    settings = await get_bot_settings()
+    free_lim = settings.get("freemium_limit", 0)
+    prem_lim = settings.get("premium_limit", 500)
+
     if user_id in OWNER_ID:
-        premium_status = "👑 Owner (Lifetime Premium)"
+        premium_status = f"👑 Owner (Lifetime Premium, Limit: {prem_lim})"
     else:
-        premium_status = "❌ Not a premium member"
+        premium_status = "❌ Not verified / Not a premium member"
         premium_details = await get_premium_details(user_id)
         if premium_details:
             formatted_expiry = format_ist(premium_details["subscription_end"])
-            premium_status = f"✅ Premium until {formatted_expiry} (IST)"
+            if premium_details.get("verified_via") == "shortener":
+                premium_status = f"🔓 Verified (Freemium) until {formatted_expiry} (IST) — Limit: {free_lim}"
+            else:
+                premium_status = f"💎 Premium until {formatted_expiry} (IST) — Limit: {prem_lim}"
 
     await event.respond(
         "**Your current status:**\n\n"
@@ -98,8 +114,8 @@ async def remove_premium_handler(event):
     except ValueError:
         await event.respond('❌ Invalid user ID. Please provide a valid numeric user ID.')
         return
-    if not await is_premium_user(target_user_id):
-        await event.respond(f'❌ User {target_user_id} does not have a premium subscription.')
+    if not await has_bot_access(target_user_id):
+        await event.respond(f'❌ User {target_user_id} does not have an active subscription.')
         return
     try:
         target_name = 'Unknown'

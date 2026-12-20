@@ -22,7 +22,7 @@ from utils.func import (
     format_ist,
     get_bot_settings,
     get_shortener_config,
-    is_premium_user,
+    has_bot_access,
     is_private_chat,
     start_photos_collection,
     START_CAPTION,
@@ -289,15 +289,24 @@ async def start_handler(client, message):
     parts = (message.text or "").split(maxsplit=1)
     payload = parts[1].strip() if len(parts) == 2 else ""
 
-    is_prem = await is_premium_user(uid)
+    has_access = await has_bot_access(uid)
     if payload.startswith("verify_"):
         v_token = payload[len("verify_"):].strip()
         v_res = await consume_verify_token(uid, v_token)
         if v_res.get("ok"):
             hrs_lbl = format_hours_label(v_res.get("hours", 4.0))
             exp_lbl = format_ist(v_res.get("expires_at"))
+            tier = v_res.get("tier", "freemium")
+            limit_val = (
+                settings.get("premium_limit", 500)
+                if tier == "premium"
+                else settings.get("freemium_limit", 0)
+            )
+            tier_label = "Premium" if tier == "premium" else "Freemium"
             await message.reply_text(
                 f"✅ **Verification Successful!**\n\n"
+                f"🎫 **Tier:** `{tier_label}`\n"
+                f"📥 **Batch Limit:** `{limit_val}`\n"
                 f"⏳ **Access Granted For:** `{hrs_lbl}`\n"
                 f"🕒 **Valid Till:** `{exp_lbl} IST`\n\n"
                 f"{START_CAPTION}",
@@ -312,7 +321,7 @@ async def start_handler(client, message):
             "invalid": "❌ <b>Invalid verification token!</b> Niche diye link se verify karein:",
         }
         notice = reason_map.get(v_res.get("reason"), reason_map["invalid"])
-        if not is_prem:
+        if not has_access:
             uname = message.from_user.first_name or "User"
             prompt_text, prompt_kb = await build_generate_key_prompt(
                 uid, user_name=uname, extra_notice=notice
@@ -325,7 +334,7 @@ async def start_handler(client, message):
             )
             return
 
-    if not is_prem:
+    if not has_access:
         cfg = await get_shortener_config()
         if cfg.get("enabled"):
             uname = message.from_user.first_name or "User"

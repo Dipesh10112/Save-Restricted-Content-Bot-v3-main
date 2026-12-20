@@ -11,7 +11,7 @@ from typing import Dict, Any, Optional
 from pyrogram import Client, filters
 from config import API_ID, API_HASH
 from utils.func import get_bot_settings, get_user_data, screenshot, thumbnail, get_video_metadata
-from utils.func import get_shortener_config, get_user_data_key, process_text_with_rules, is_premium_user, E
+from utils.func import get_shortener_config, get_user_access_tier, get_user_data_key, process_text_with_rules, E
 from shared_client import app as X
 from plugins.settings import rename_file, active_conversations as settings_convs
 from plugins.shortener import require_verified_or_prompt
@@ -457,15 +457,23 @@ async def process_cmd(c, m):
     uid = m.from_user.id
     cmd = m.command[0]
 
-    if not await is_premium_user(uid):
+    tier = await get_user_access_tier(uid)
+    settings = await get_bot_settings()
+    freemium_limit = settings.get("freemium_limit", 0)
+
+    if tier == "none":
         cfg = await get_shortener_config()
         if cfg.get("enabled"):
             await require_verified_or_prompt(c, m)
             return
-        settings = await get_bot_settings()
-        if settings.get("freemium_limit", 0) == 0:
+        if freemium_limit == 0:
             await m.reply_text("This bot does not provide free services, get a subscription from OWNER.")
             return
+    elif tier == "freemium" and freemium_limit == 0:
+        await m.reply_text(
+            "⚠️ Freemium batch limit is currently 0. Contact admin to increase Freemium Limit or get Premium."
+        )
+        return
 
     pro = await m.reply_text('Doing some checks hold on...')
 
@@ -582,13 +590,15 @@ async def text_handler(c, m):
             return
 
         settings = await get_bot_settings()
+        tier = await get_user_access_tier(uid)
         maxlimit = (
             settings.get("premium_limit", 500)
-            if await is_premium_user(uid)
+            if tier in ("owner", "premium")
             else settings.get("freemium_limit", 0)
         )
         if count > maxlimit:
-            await m.reply_text(f'Maximum limit is {maxlimit}.')
+            tier_label = "Premium" if tier in ("owner", "premium") else "Freemium"
+            await m.reply_text(f'Maximum {tier_label} limit is {maxlimit}.')
             return
 
         Z[uid].update({'step': 'process', 'did': m.chat.id, 'num': count})

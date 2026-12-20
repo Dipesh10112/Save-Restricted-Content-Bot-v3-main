@@ -363,12 +363,16 @@ async def add_premium_user(user_id, duration_value, duration_unit):
 
         await premium_users_collection.update_one(
             {"user_id": int(user_id)},
-            {"$set": {
-                "user_id": int(user_id),
-                "subscription_start": now,
-                "subscription_end": expiry_date,
-                "expireAt": expiry_date
-            }},
+            {
+                "$set": {
+                    "user_id": int(user_id),
+                    "subscription_start": now,
+                    "subscription_end": expiry_date,
+                    "expireAt": expiry_date,
+                    "verified_via": "owner",
+                },
+                "$unset": {"verify_hours": ""},
+            },
             upsert=True
         )
         invalidate_premium_cache(user_id)
@@ -379,27 +383,41 @@ async def add_premium_user(user_id, duration_value, duration_unit):
         return False, str(e)
 
 
-async def is_premium_user(user_id):
+async def get_user_access_tier(user_id) -> str:
+    """Return 'owner', 'premium' (owner-added), 'freemium' (shortener), or 'none'."""
     try:
         uid = int(user_id)
         if uid in OWNER_ID:
-            return True
+            return "owner"
         now_mono = time.monotonic()
         cached = _premium_cache.get(uid)
         if cached is not None and cached[1] > now_mono:
             return cached[0]
-        user = await premium_users_collection.find_one({"user_id": uid}, {"subscription_end": 1})
-        result = False
+        user = await premium_users_collection.find_one(
+            {"user_id": uid}, {"subscription_end": 1, "verified_via": 1}
+        )
+        tier = "none"
         if user and "subscription_end" in user:
             end = user["subscription_end"]
             if end.tzinfo is not None:
                 end = end.astimezone(timezone.utc).replace(tzinfo=None)
-            result = utc_now() < end
-        _premium_cache[uid] = (result, now_mono + _PREMIUM_CACHE_TTL)
-        return result
+            if utc_now() < end:
+                tier = "freemium" if user.get("verified_via") == "shortener" else "premium"
+        _premium_cache[uid] = (tier, now_mono + _PREMIUM_CACHE_TTL)
+        return tier
     except Exception as e:
-        logger.error(f"Error checking premium status for {user_id}: {e}")
-        return False
+        logger.error(f"Error checking access tier for {user_id}: {e}")
+        return "none"
+
+
+async def is_premium_user(user_id) -> bool:
+    """True only for Owner and users added via /add (NOT shortener-verified users)."""
+    return (await get_user_access_tier(user_id)) in ("owner", "premium")
+
+
+async def has_bot_access(user_id) -> bool:
+    """True for Owner, owner-added Premium users, and active shortener-verified Freemium users."""
+    return (await get_user_access_tier(user_id)) in ("owner", "premium", "freemium")
 
 
 async def get_premium_details(user_id):
@@ -578,8 +596,10 @@ async def consume_verify_token(user_id: int, token: str, hours: float | None = N
         ex_end = existing["subscription_end"]
         if ex_end.tzinfo is not None:
             ex_end = ex_end.astimezone(timezone.utc).replace(tzinfo=None)
+        if ex_end > now and existing.get("verified_via") != "shortener":
+            return {"ok": True, "expires_at": ex_end, "hours": hours, "tier": "premium"}
         if ex_end > new_exp:
-            return {"ok": True, "expires_at": ex_end, "hours": hours}
+            return {"ok": True, "expires_at": ex_end, "hours": hours, "tier": "freemium"}
 
     await premium_users_collection.update_one(
         {"user_id": uid},
@@ -596,4 +616,4 @@ async def consume_verify_token(user_id: int, token: str, hours: float | None = N
         upsert=True,
     )
     invalidate_premium_cache(uid)
-    return {"ok": True, "expires_at": new_exp, "hours": hours}
+    return {"ok": True, "expires_at": new_exp, "hours": hours, "tier": "freemium"}

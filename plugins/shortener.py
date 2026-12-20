@@ -10,7 +10,7 @@ from shared_client import app
 from utils.func import (
     get_bot_settings,
     get_shortener_config,
-    is_premium_user,
+    has_bot_access,
     update_bot_settings,
     update_shortener_config,
 )
@@ -55,12 +55,14 @@ _ADMIN_FIELD_PROMPTS = {
     ),
     "freemium_limit": (
         "📥 <b>Set Freemium Batch Limit</b>\n\n"
-        "Free users ke liye max batch limit number bhejein (<code>0</code> = free users disabled).\n\n"
+        "URL shortener se verify kiye gaye / free users ke liye max batch limit number bhejein "
+        "(e.g. <code>10</code>, <code>50</code>; <code>0</code> = batch/single band).\n\n"
         "<i>Cancel karne ke liye /cancel bhejein.</i>"
     ),
     "premium_limit": (
         "💎 <b>Set Premium Batch Limit</b>\n\n"
-        "Premium / verified users ke liye max batch limit number bhejein (e.g. <code>500</code>).\n\n"
+        "Owner aur <code>/add</code> se add kiye gaye Premium users ke liye max batch limit bhejein "
+        "(e.g. <code>500</code>).\n\n"
         "<i>Cancel karne ke liye /cancel bhejein.</i>"
     ),
 }
@@ -71,7 +73,7 @@ async def require_verified_or_prompt(client, message, extra_notice: str = "", as
     if not message.from_user:
         return False
     uid = message.from_user.id
-    if await is_premium_user(uid):
+    if await has_bot_access(uid):
         return True
     cfg = await get_shortener_config()
     if not cfg.get("enabled"):
@@ -99,7 +101,7 @@ async def handle_generate_key_callback(client, query):
     if not query.from_user or not query.message:
         return
     uid = query.from_user.id
-    if await is_premium_user(uid):
+    if await has_bot_access(uid):
         await query.answer("✅ You are already verified! Send /start.", show_alert=True)
         return
     cfg = await get_shortener_config()

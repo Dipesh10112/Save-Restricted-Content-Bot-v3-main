@@ -28,11 +28,13 @@ async def _contact_buttons(primary_label: str, primary_callback: str) -> InlineK
 
 async def _plan_text() -> str:
     settings = await get_bot_settings()
+    freemium_limit = settings.get("freemium_limit", 0)
     premium_limit = settings.get("premium_limit", 500)
     return (
-        "> 💰 **Premium Plans**:\n\n"
-        f"📥 **Batch Limit**: Up to **{premium_limit}** messages per batch.\n"
-        "💬 **How to buy**: Contact the admin for premium access.\n"
+        "> 💰 **Plans & Batch Limits**:\n\n"
+        f"🔓 **Freemium (Shortener Verified)**: Up to **{freemium_limit}** messages per batch.\n"
+        f"💎 **Premium (Owner Added)**: Up to **{premium_limit}** messages per batch.\n\n"
+        "💬 **How to buy Premium**: Contact the admin for premium access.\n"
         "📜 **Terms and Conditions**: Send /terms for details.\n"
     )
 
