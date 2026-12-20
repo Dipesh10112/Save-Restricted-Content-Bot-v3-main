@@ -9,9 +9,9 @@ import shutil
 import string
 import random
 from shared_client import client as gf
-from config import ADMIN_CONTACT, JOIN_LINK
-from utils.func import get_user_data_key, save_user_data, users_collection
+from utils.func import get_bot_settings, get_user_data_key, save_user_data, users_collection
 from utils.encrypt import ecs
+from utils.shortener import is_valid_url
 
 MESS = 'Customize settings for your files...'
 
@@ -50,8 +50,9 @@ async def send_settings_message(chat_id, user_id):
             Button.inline('❌ Remove Thumbnail', b'remthumb')
         ],
     ]
-    report_url = ADMIN_CONTACT or JOIN_LINK
-    if report_url.startswith(("http://", "https://", "tg://")):
+    settings = await get_bot_settings()
+    report_url = settings.get("admin_contact") or settings.get("join_link") or ""
+    if is_valid_url(report_url):
         buttons.append([Button.url('🆘 Report Errors', report_url)])
     await gf.send_message(chat_id, MESS, buttons=buttons)
 

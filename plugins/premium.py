@@ -14,21 +14,21 @@ from pyrogram.enums import ParseMode
 from pyrogram.types import InlineKeyboardButton as IK, InlineKeyboardMarkup as IKM
 from telethon import events
 
-from config import OWNER_ID, JOIN_LINK, ADMIN_CONTACT
+from config import OWNER_ID
 from plugins.shortener import require_verified_or_prompt
-from plugins.start import subscribe
 from shared_client import client as bot_client, app
 from utils.func import (
     add_premium_user,
     consume_verify_token,
     format_ist,
+    get_bot_settings,
     get_shortener_config,
     is_premium_user,
     is_private_chat,
     start_photos_collection,
     START_CAPTION,
 )
-from utils.shortener import build_verification_prompt, format_hours_label
+from utils.shortener import build_verification_prompt, format_hours_label, is_valid_url
 
 ANIME_SFW_CATEGORIES = ("neko", "waifu", "kitsune", "husbando")
 ANIME_API_HEADERS = {"User-Agent": "SaveRestrictedContentBot/3.0"}
@@ -267,24 +267,26 @@ async def add_premium_handler(event):
 async def start_handler(client, message):
     if not message.from_user:
         return
-    subscription_status = await subscribe(client, message)
-    if subscription_status == 1:
-        return
+
+    uid = message.from_user.id
+    settings = await get_bot_settings()
+    join_link = settings.get("join_link", "")
+    admin_contact = settings.get("admin_contact", "")
 
     rows = [[
         IK("🔑 Login", callback_data="start_login"),
         IK("❓ Help", callback_data="start_help"),
     ]]
     link_row = []
-    if _is_valid_url(JOIN_LINK):
-        link_row.append(IK("📢 Join Channel", url=JOIN_LINK))
-    if _is_valid_url(ADMIN_CONTACT):
-        link_row.append(IK("💬 Contact Admin", url=ADMIN_CONTACT))
+    if is_valid_url(join_link):
+        link_row.append(IK("📢 Join Channel", url=join_link))
+    if is_valid_url(admin_contact):
+        link_row.append(IK("💬 Contact Admin", url=admin_contact))
     if link_row:
         rows.append(link_row)
+    if uid in OWNER_ID:
+        rows.append([IK("⚙️ Admin Settings", callback_data="admin_cb:open")])
     kb = IKM(rows)
-
-    uid = message.from_user.id
     parts = (message.text or "").split(maxsplit=1)
     payload = parts[1].strip() if len(parts) == 2 else ""
 

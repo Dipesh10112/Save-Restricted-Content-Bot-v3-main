@@ -1,4 +1,4 @@
-# URL Shortener Verification & Timed Access Pass Helpers
+# URL Shortener Verification, Timed Access Pass & Admin Settings Panel Helpers
 # Compatible with vplink.in, gplinks, shrinkme, and standard ?api=<KEY>&url=<DEST> APIs.
 
 import html
@@ -9,14 +9,13 @@ import aiohttp
 from pyrogram.types import InlineKeyboardButton as KB, InlineKeyboardMarkup as KM
 from telethon import Button
 
-from config import ADMIN_CONTACT, JOIN_LINK, TUTORIAL_VIDEO
-from utils.func import create_verify_token, get_shortener_config
+from utils.func import create_verify_token, get_bot_settings, get_shortener_config
 
 _BOT_USERNAME_CACHE: str = ""
 HOUR_PRESETS = (1, 2, 4, 6, 12, 24, 48)
 
 
-def _is_valid_url(url: str) -> bool:
+def is_valid_url(url: str) -> bool:
     if not url or any(ch.isspace() for ch in url):
         return False
     parsed = urlparse(url)
@@ -86,7 +85,7 @@ async def shorten_url(destination_url: str, api_url: str = "", api_key: str = ""
                         data = await resp.json(content_type=None)
                     except Exception:
                         first_line = raw_text.splitlines()[0].strip() if raw_text else ""
-                        if _is_valid_url(first_line):
+                        if is_valid_url(first_line):
                             return first_line
                         continue
 
@@ -96,7 +95,7 @@ async def shorten_url(destination_url: str, api_url: str = "", api_key: str = ""
                                 continue
                             for key in ("shortenedUrl", "short_url", "shortlink", "url", "link"):
                                 val = container.get(key)
-                                if isinstance(val, str) and _is_valid_url(val.strip()):
+                                if isinstance(val, str) and is_valid_url(val.strip()):
                                     return val.strip()
             except Exception as e:
                 print(f"Shortener request failed ({api_url}): {e}", flush=True)
@@ -110,18 +109,26 @@ async def _build_prompt_parts(
     extra_notice: str = "",
 ) -> tuple[str, list[list[tuple[str, str]]]]:
     cfg = await get_shortener_config()
+    settings = await get_bot_settings()
+    join_link = settings.get("join_link", "")
+    admin_contact = settings.get("admin_contact", "")
+    tutorial_video = settings.get("tutorial_video", "")
+
     safe_name = html.escape(str(user_name or "User"))
     uid = int(user_id)
     rows: list[list[tuple[str, str]]] = []
 
-    if not cfg.get("enabled"):
+    def _add_links():
         link_row = []
-        if _is_valid_url(JOIN_LINK):
-            link_row.append(("📢 Join Channel", JOIN_LINK))
-        if _is_valid_url(ADMIN_CONTACT):
-            link_row.append(("💬 Contact Admin", ADMIN_CONTACT))
+        if is_valid_url(join_link):
+            link_row.append(("📢 Join Channel", join_link))
+        if is_valid_url(admin_contact):
+            link_row.append(("💬 Contact Admin", admin_contact))
         if link_row:
             rows.append(link_row)
+
+    if not cfg.get("enabled"):
+        _add_links()
         denied_text = (
             f"🚫 <b>Access Denied!</b>\n\n"
             f"Hello <b>{safe_name}</b> (<code>{uid}</code>),\n"
@@ -139,15 +146,9 @@ async def _build_prompt_parts(
     notice_block = f"{extra_notice}\n\n" if extra_notice else ""
     if short_link:
         rows.append([(f"🔗 Verify Now ({hours_lbl} Access)", short_link)])
-        if _is_valid_url(TUTORIAL_VIDEO):
-            rows.append([("📺 How to Verify", TUTORIAL_VIDEO)])
-        link_row = []
-        if _is_valid_url(JOIN_LINK):
-            link_row.append(("📢 Join Channel", JOIN_LINK))
-        if _is_valid_url(ADMIN_CONTACT):
-            link_row.append(("💬 Contact Admin", ADMIN_CONTACT))
-        if link_row:
-            rows.append(link_row)
+        if is_valid_url(tutorial_video):
+            rows.append([("📺 How to Verify", tutorial_video)])
+        _add_links()
         text = (
             f"{notice_block}"
             f"🔐 <b>Verification Required!</b>\n\n"
@@ -160,13 +161,7 @@ async def _build_prompt_parts(
 
     if bot_username:
         rows.append([("🔄 Retry /start", f"https://t.me/{bot_username}")])
-    link_row = []
-    if _is_valid_url(JOIN_LINK):
-        link_row.append(("📢 Join Channel", JOIN_LINK))
-    if _is_valid_url(ADMIN_CONTACT):
-        link_row.append(("💬 Contact Admin", ADMIN_CONTACT))
-    if link_row:
-        rows.append(link_row)
+    _add_links()
     err_text = (
         f"{notice_block}"
         f"⚠️ <b>Verification Link Generate Nahi Ho Saka!</b>\n\n"
@@ -242,6 +237,47 @@ def parse_shortener_site_input(raw_text: str) -> tuple[str, str]:
     return api_url, api_key
 
 
+def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str = "") -> tuple[str, KM]:
+    """Build Owner Admin Settings dashboard (links, limits, tutorial video, shortener)."""
+    join_link = settings.get("join_link") or "Not Set"
+    admin_contact = settings.get("admin_contact") or "Not Set"
+    tutorial_video = settings.get("tutorial_video") or "Not Set"
+    free_lim = settings.get("freemium_limit", 0)
+    prem_lim = settings.get("premium_limit", 500)
+    sh_status = "🟢 ON" if shortener_cfg.get("enabled") else "🔴 OFF"
+    sh_hrs = format_hours_label(shortener_cfg.get("expire_hours", 4.0))
+
+    prefix = f"{notice}\n\n" if notice else ""
+    text = (
+        f"{prefix}"
+        f"⚙️ <b>Admin Settings Panel</b>\n\n"
+        f"📢 <b>Join Channel:</b> <code>{html.escape(join_link)}</code>\n"
+        f"💬 <b>Admin Contact:</b> <code>{html.escape(admin_contact)}</code>\n"
+        f"📺 <b>Tutorial Video:</b> <code>{html.escape(tutorial_video)}</code>\n"
+        f"📥 <b>Freemium Limit:</b> <code>{free_lim}</code>\n"
+        f"💎 <b>Premium Limit:</b> <code>{prem_lim}</code>\n"
+        f"🔗 <b>URL Shortener:</b> {sh_status} (<code>{sh_hrs}</code>)\n\n"
+        f"<i>Kisi bhi setting ko direct update karne ke liye neeche button dabaye:</i>"
+    )
+
+    kb = KM([
+        [
+            KB("📢 Join Link", callback_data="admin_cb:join_link"),
+            KB("💬 Admin Contact", callback_data="admin_cb:admin_contact"),
+        ],
+        [
+            KB("📥 Freemium Limit", callback_data="admin_cb:freemium_limit"),
+            KB("💎 Premium Limit", callback_data="admin_cb:premium_limit"),
+        ],
+        [
+            KB("📺 Tutorial Video", callback_data="admin_cb:tutorial_video"),
+            KB("🔗 URL Shortener", callback_data="shortener_cb:panel"),
+        ],
+        [KB("❌ Close", callback_data="admin_cb:close")],
+    ])
+    return text, kb
+
+
 def render_shortener_admin_panel(cfg: dict, notice: str = "") -> tuple[str, KM]:
     """Build Owner URL Shortener management text & inline buttons."""
     enabled = bool(cfg.get("enabled"))
@@ -282,5 +318,8 @@ def render_shortener_admin_panel(cfg: dict, notice: str = "") -> tuple[str, KM]:
 
     row2 = [_hr_btn(h) for h in HOUR_PRESETS[:4]]
     row3 = [_hr_btn(h) for h in HOUR_PRESETS[4:]] + [KB("✏️ Custom Hrs", callback_data="shortener_cb:hrs_custom")]
-    row4 = [KB("❌ Close", callback_data="shortener_cb:close")]
+    row4 = [
+        KB("⚙️ Admin Settings", callback_data="admin_cb:panel"),
+        KB("❌ Close", callback_data="shortener_cb:close"),
+    ]
     return text, KM([row1, row2, row3, row4])

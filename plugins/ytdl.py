@@ -29,7 +29,6 @@ from telethon.tl.types import DocumentAttributeVideo
 from utils.func import get_shortener_config, get_video_metadata, is_premium_user, screenshot
 from utils.shortener import build_telethon_verification_prompt
 from devgagantools import fast_upload
-from config import YT_COOKIES, INSTA_COOKIES
 from mutagen.id3 import ID3, TIT2, TPE1, COMM, APIC
 from mutagen.mp3 import MP3
 
@@ -81,16 +80,7 @@ def get_random_string(length=7):
     return ''.join(random.choice(characters) for _ in range(length))
 
 
-def _write_temp_cookies(cookies):
-    if not cookies:
-        return None
-    with tempfile.NamedTemporaryFile(delete=False, mode='w', suffix='.txt', encoding='utf-8') as temp_cookie_file:
-        temp_cookie_file.write(cookies)
-        return temp_cookie_file.name
-
-
-async def process_audio(client, event, url, cookies=None):
-    temp_cookie_path = _write_temp_cookies(cookies)
+async def process_audio(client, event, url):
     thumbnail_path = None
 
     random_filename = f"@team_spy_pro_{event.sender_id}_{get_random_string(5)}"
@@ -99,7 +89,6 @@ async def process_audio(client, event, url, cookies=None):
     ydl_opts = {
         'format': 'bestaudio/best',
         'outtmpl': f"{random_filename}.%(ext)s",
-        'cookiefile': temp_cookie_path,
         'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '192'}],
         'quiet': True,
         'noplaylist': True,
@@ -162,8 +151,6 @@ async def process_audio(client, event, url, cookies=None):
     finally:
         if os.path.exists(download_path):
             os.remove(download_path)
-        if temp_cookie_path and os.path.exists(temp_cookie_path):
-            os.remove(temp_cookie_path)
         if thumbnail_path and os.path.exists(thumbnail_path):
             os.remove(thumbnail_path)
 
@@ -192,12 +179,7 @@ async def adl_handler(event):
     ongoing_downloads[user_id] = True
 
     try:
-        if "instagram.com" in url:
-            await process_audio(client, event, url, cookies=INSTA_COOKIES or None)
-        elif "youtube.com" in url or "youtu.be" in url:
-            await process_audio(client, event, url, cookies=YT_COOKIES or None)
-        else:
-            await process_audio(client, event, url)
+        await process_audio(client, event, url)
     except Exception as e:
         await event.reply(f"**An error occurred:** `{e}`")
     finally:
@@ -258,12 +240,8 @@ async def dl_handler(event):
     ongoing_downloads[user_id] = True
 
     try:
-        if "instagram.com" in url:
-            await process_video(client, event, url, INSTA_COOKIES or None, check_duration_and_size=False)
-        elif "youtube.com" in url or "youtu.be" in url:
-            await process_video(client, event, url, YT_COOKIES or None, check_duration_and_size=True)
-        else:
-            await process_video(client, event, url, None, check_duration_and_size=False)
+        is_youtube = "youtube.com" in url or "youtu.be" in url
+        await process_video(client, event, url, check_duration_and_size=is_youtube)
     except Exception as e:
         await event.reply(f"**An error occurred:** `{e}`")
     finally:
@@ -324,16 +302,12 @@ def progress_callback(done, total, user_id):
     return final
 
 
-async def process_video(client, event, url, cookies=None, check_duration_and_size=False):
+async def process_video(client, event, url, check_duration_and_size=False):
     logger.info(f"Received link: {url}")
 
     random_filename = get_random_string() + ".mp4"
     download_path = os.path.abspath(random_filename)
     logger.info(f"Generated random download path: {download_path}")
-
-    temp_cookie_path = _write_temp_cookies(cookies)
-    if temp_cookie_path:
-        logger.info(f"Created temporary cookie file at: {temp_cookie_path}")
 
     thumbnail_file = None
     temp_screenshot = None
@@ -342,7 +316,6 @@ async def process_video(client, event, url, cookies=None, check_duration_and_siz
     ydl_opts = {
         'outtmpl': download_path,
         'format': 'best',
-        'cookiefile': temp_cookie_path,
         'merge_output_format': 'mp4',
         'quiet': True,
     }
@@ -423,8 +396,6 @@ async def process_video(client, event, url, cookies=None, check_duration_and_siz
     finally:
         if os.path.exists(download_path):
             os.remove(download_path)
-        if temp_cookie_path and os.path.exists(temp_cookie_path):
-            os.remove(temp_cookie_path)
         if thumbnail_file and os.path.exists(thumbnail_file):
             os.remove(thumbnail_file)
         if temp_screenshot and os.path.exists(temp_screenshot):

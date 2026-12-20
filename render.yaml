@@ -24,38 +24,6 @@ services:
       - key: IV_KEY
         generateValue: true
 
-      # --- Defaults (change in Render Dashboard if needed) ---
+      # --- Optional default ---
       - key: DB_NAME
         value: telegram_downloader
-      - key: FREEMIUM_LIMIT
-        value: "0"
-      - key: PREMIUM_LIMIT
-        value: "500"
-
-      # --- Optional (leave blank if not needed) ---
-      - key: FORCE_SUB
-        sync: false
-      - key: LOG_GROUP
-        sync: false
-      - key: STRING
-        sync: false
-      - key: JOIN_LINK
-        sync: false
-      - key: ADMIN_CONTACT
-        sync: false
-      - key: YT_COOKIES
-        sync: false
-      - key: INSTA_COOKIES
-        sync: false
-
-      # --- Optional URL Shortener Verification ---
-      - key: SHORTENER_ENABLED
-        value: "true"
-      - key: SHORTENER_URL
-        sync: false
-      - key: SHORTENER_API
-        sync: false
-      - key: VERIFY_EXPIRE_HOURS
-        value: "4"
-      - key: TUTORIAL_VIDEO
-        sync: false

@@ -13,15 +13,7 @@ import logging
 import asyncio
 from datetime import datetime, timedelta, timezone
 from motor.motor_asyncio import AsyncIOMotorClient
-from config import (
-    MONGO_DB as MONGO_URI,
-    DB_NAME,
-    OWNER_ID,
-    SHORTENER_ENABLED,
-    SHORTENER_URL,
-    SHORTENER_API,
-    VERIFY_EXPIRE_HOURS,
-)
+from config import MONGO_DB as MONGO_URI, DB_NAME, OWNER_ID
 
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -407,16 +399,63 @@ async def get_premium_details(user_id):
         return None
 
 
-# ─── URL SHORTENER CONFIG & VERIFICATION TOKENS ─────────────────────────────────
-async def get_shortener_config() -> dict:
-    """Return effective shortener settings (MongoDB override merged over config env)."""
-    default_url = str(SHORTENER_URL or "").strip()
-    default_api = str(SHORTENER_API or "").strip()
+# ─── LIVE BOT SETTINGS (ADMIN PANEL) & URL SHORTENER CONFIG ─────────────────────
+_bot_settings_cache: dict | None = None
+_shortener_config_cache: dict | None = None
+
+
+async def get_bot_settings(force_refresh: bool = False) -> dict:
+    """Return live bot settings stored in MongoDB (join_link, admin_contact, limits, tutorial)."""
+    global _bot_settings_cache
+    if _bot_settings_cache is not None and not force_refresh:
+        return dict(_bot_settings_cache)
+
+    doc = None
     try:
-        default_hours = float(VERIFY_EXPIRE_HOURS or 4.0)
-    except (TypeError, ValueError):
-        default_hours = 4.0
-    default_enabled = bool(SHORTENER_ENABLED) and bool(default_url and default_api)
+        doc = await settings_collection.find_one({"_id": "bot_settings"})
+    except Exception as e:
+        logger.error(f"Error reading bot settings: {e}")
+
+    def _safe_int(val, default):
+        try:
+            return int(val)
+        except (TypeError, ValueError):
+            return default
+
+    result = {
+        "join_link": str((doc or {}).get("join_link") or "").strip(),
+        "admin_contact": str((doc or {}).get("admin_contact") or "").strip(),
+        "tutorial_video": str((doc or {}).get("tutorial_video") or "").strip(),
+        "freemium_limit": max(0, _safe_int((doc or {}).get("freemium_limit"), 0)),
+        "premium_limit": max(1, _safe_int((doc or {}).get("premium_limit"), 500)),
+    }
+    _bot_settings_cache = dict(result)
+    return result
+
+
+async def update_bot_settings(**fields) -> dict:
+    """Persist live bot settings in MongoDB and refresh cache immediately."""
+    global _bot_settings_cache
+    updates = {}
+    for key in ("join_link", "admin_contact", "tutorial_video"):
+        if key in fields and fields[key] is not None:
+            updates[key] = str(fields[key]).strip()
+    if "freemium_limit" in fields and fields["freemium_limit"] is not None:
+        updates["freemium_limit"] = max(0, int(fields["freemium_limit"]))
+    if "premium_limit" in fields and fields["premium_limit"] is not None:
+        updates["premium_limit"] = max(1, int(fields["premium_limit"]))
+    if updates:
+        updates["updated_at"] = utc_now()
+        await settings_collection.update_one({"_id": "bot_settings"}, {"$set": updates}, upsert=True)
+        _bot_settings_cache = None
+    return await get_bot_settings(force_refresh=True)
+
+
+async def get_shortener_config(force_refresh: bool = False) -> dict:
+    """Return effective URL shortener settings stored in MongoDB."""
+    global _shortener_config_cache
+    if _shortener_config_cache is not None and not force_refresh:
+        return dict(_shortener_config_cache)
 
     doc = None
     try:
@@ -424,28 +463,31 @@ async def get_shortener_config() -> dict:
     except Exception as e:
         logger.error(f"Error reading shortener config: {e}")
 
-    enabled = bool(doc["enabled"]) if (doc and "enabled" in doc) else default_enabled
-    api_url = str((doc.get("api_url") if doc else None) or default_url).strip()
-    api_key = str((doc.get("api_key") if doc else None) or default_api).strip()
-    raw_hours = doc.get("expire_hours") if (doc and doc.get("expire_hours") is not None) else default_hours
+    raw_enabled = bool(doc["enabled"]) if (doc and "enabled" in doc) else True
+    api_url = str((doc or {}).get("api_url") or "").strip()
+    api_key = str((doc or {}).get("api_key") or "").strip()
+    raw_hours = (doc or {}).get("expire_hours")
     try:
-        hours = float(raw_hours)
+        hours = float(raw_hours) if raw_hours is not None else 4.0
     except (TypeError, ValueError):
-        hours = default_hours
+        hours = 4.0
     if hours <= 0:
         hours = 4.0
 
-    return {
-        "enabled": bool(enabled and api_url and api_key),
-        "raw_enabled": bool(enabled),
+    result = {
+        "enabled": bool(raw_enabled and api_url and api_key),
+        "raw_enabled": bool(raw_enabled),
         "api_url": api_url,
         "api_key": api_key,
         "expire_hours": hours,
     }
+    _shortener_config_cache = dict(result)
+    return result
 
 
 async def update_shortener_config(**fields) -> dict:
     """Persist shortener settings override (enabled, expire_hours, api_url, api_key)."""
+    global _shortener_config_cache
     updates = {}
     if "enabled" in fields and fields["enabled"] is not None:
         updates["enabled"] = bool(fields["enabled"])
@@ -458,7 +500,8 @@ async def update_shortener_config(**fields) -> dict:
     if updates:
         updates["updated_at"] = utc_now()
         await settings_collection.update_one({"_id": "shortener"}, {"$set": updates}, upsert=True)
-    return await get_shortener_config()
+        _shortener_config_cache = None
+    return await get_shortener_config(force_refresh=True)
 
 
 async def create_verify_token(user_id: int) -> str:

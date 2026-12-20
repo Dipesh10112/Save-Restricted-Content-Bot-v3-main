@@ -5,32 +5,33 @@
 import secrets
 from shared_client import app
 from pyrogram import filters
-from pyrogram.enums import ChatMemberStatus
-from pyrogram.errors import UserNotParticipant
 from pyrogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
-from config import OWNER_ID, FORCE_SUB, ADMIN_CONTACT, JOIN_LINK, PREMIUM_LIMIT
+from config import OWNER_ID
+from utils.func import get_bot_settings
+from utils.shortener import is_valid_url
 
 
-def _is_valid_url(url: str) -> bool:
-    return bool(url and url.startswith(("http://", "https://", "tg://")))
-
-
-def _contact_buttons(primary_label: str, primary_callback: str):
+async def _contact_buttons(primary_label: str, primary_callback: str) -> InlineKeyboardMarkup:
+    settings = await get_bot_settings()
+    join_link = settings.get("join_link", "")
+    admin_contact = settings.get("admin_contact", "")
     rows = [[InlineKeyboardButton(primary_label, callback_data=primary_callback)]]
     link_row = []
-    if _is_valid_url(JOIN_LINK):
-        link_row.append(InlineKeyboardButton("📢 Join Channel", url=JOIN_LINK))
-    if _is_valid_url(ADMIN_CONTACT):
-        link_row.append(InlineKeyboardButton("💬 Contact Admin", url=ADMIN_CONTACT))
+    if is_valid_url(join_link):
+        link_row.append(InlineKeyboardButton("📢 Join Channel", url=join_link))
+    if is_valid_url(admin_contact):
+        link_row.append(InlineKeyboardButton("💬 Contact Admin", url=admin_contact))
     if link_row:
         rows.append(link_row)
     return InlineKeyboardMarkup(rows)
 
 
-def _plan_text() -> str:
+async def _plan_text() -> str:
+    settings = await get_bot_settings()
+    premium_limit = settings.get("premium_limit", 500)
     return (
         "> 💰 **Premium Plans**:\n\n"
-        f"📥 **Batch Limit**: Up to **{PREMIUM_LIMIT}** messages per batch.\n"
+        f"📥 **Batch Limit**: Up to **{premium_limit}** messages per batch.\n"
         "💬 **How to buy**: Contact the admin for premium access.\n"
         "📜 **Terms and Conditions**: Send /terms for details.\n"
     )
@@ -45,30 +46,6 @@ TERMS_TEXT = (
     "✨ Payment to us **__does not guarantee__** authorization for the /batch command. "
     "All decisions regarding authorization are made at our discretion.\n"
 )
-
-
-async def subscribe(client, message):
-    if not message.from_user:
-        return 1
-    if FORCE_SUB:
-        try:
-            user = await client.get_chat_member(FORCE_SUB, message.from_user.id)
-            if user.status == ChatMemberStatus.BANNED:
-                await message.reply_text("You are Banned. Contact -- Team SPY")
-                return 1
-        except UserNotParticipant:
-            link = await client.export_chat_invite_link(FORCE_SUB)
-            caption = "Join our channel to use the bot"
-            await message.reply_photo(
-                photo="https://graph.org/file/d44f024a08ded19452152.jpg",
-                caption=caption,
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Join Now...", url=f"{link}")]])
-            )
-            return 1
-        except Exception as ggn:
-            await message.reply_text(f"Something went wrong. Contact admins with: {ggn}")
-            return 1
-    return 0
 
 
 @app.on_message(filters.command("set"))
@@ -93,9 +70,10 @@ async def set_commands_cmd(_, message):
         BotCommand("add", "➕ Add user to premium (Owner)"),
         BotCommand("rem", "➖ Remove from premium (Owner)"),
         BotCommand("stats", "📊 Get bot stats (Owner)"),
-        BotCommand("set", "🛠️ Set bot command menu (Owner)"),
+        BotCommand("admin", "⚙️ Admin Settings panel (Owner)"),
+        BotCommand("shortener", "🔗 URL shortener panel (Owner)"),
         BotCommand("genkeys", "🔐 Generate MASTER_KEY & IV_KEY (Owner)"),
-        BotCommand("shortener", "🔗 Configure URL shortener & expiry (Owner)"),
+        BotCommand("set", "🛠️ Set bot command menu (Owner)"),
         BotCommand("settings", "⚙️ Personalize things"),
         BotCommand("plan", "🗓️ Check premium plans"),
         BotCommand("terms", "🥺 Terms and conditions"),
@@ -172,18 +150,22 @@ help_pages = [
         "> Remove premium subscription\n\n"
         "19. **/stats** *(Owner)*\n"
         "> View bot user and batch statistics\n\n"
-        "20. **/set** *(Owner)*\n"
-        "> Configure the bot command menu in Telegram\n\n"
-        "21. **/genkeys** *(Owner)*\n"
-        "> Generate new MASTER_KEY & IV_KEY for Render/env setup\n\n"
-        "22. **/shortener** *(Owner)*\n"
+        "20. **/admin** *(Owner)*\n"
+        "> Open Admin Settings (links, limits, tutorial & shortener)\n\n"
+        "21. **/shortener** *(Owner)*\n"
         "> Open URL shortener ON/OFF, site/API & access hours panel\n\n"
+        "22. **/genkeys** *(Owner)*\n"
+        "> Generate new MASTER_KEY & IV_KEY for Render/env setup\n\n"
+        "23. **/set** *(Owner)*\n"
+        "> Configure the bot command menu in Telegram\n\n"
         "**__Powered by Team SPY__**"
     )
 ]
 
 
-def _help_keyboard(page_number: int) -> InlineKeyboardMarkup:
+async def _help_keyboard(page_number: int) -> InlineKeyboardMarkup:
+    settings = await get_bot_settings()
+    join_link = settings.get("join_link", "")
     rows = []
     nav = []
     if page_number > 0:
@@ -192,15 +174,15 @@ def _help_keyboard(page_number: int) -> InlineKeyboardMarkup:
         nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"help_next_{page_number}"))
     if nav:
         rows.append(nav)
-    if _is_valid_url(JOIN_LINK):
-        rows.append([InlineKeyboardButton("📢 Join Channel", url=JOIN_LINK)])
+    if is_valid_url(join_link):
+        rows.append([InlineKeyboardButton("📢 Join Channel", url=join_link)])
     return InlineKeyboardMarkup(rows)
 
 
 async def send_or_edit_help_page(_, message, page_number, edit=False):
     if page_number < 0 or page_number >= len(help_pages):
         return
-    keyboard = _help_keyboard(page_number)
+    keyboard = await _help_keyboard(page_number)
     if edit:
         await message.edit_text(help_pages[page_number], reply_markup=keyboard)
     else:
@@ -210,9 +192,6 @@ async def send_or_edit_help_page(_, message, page_number, edit=False):
 @app.on_message(filters.command("help"))
 async def help_cmd(client, message):
     if not message.from_user:
-        return
-    join = await subscribe(client, message)
-    if join == 1:
         return
     await send_or_edit_help_page(client, message, 0, edit=False)
 
@@ -242,21 +221,21 @@ async def on_help_navigation(client, callback_query):
 
 @app.on_message(filters.command("terms") & filters.private)
 async def terms(client, message):
-    await message.reply_text(TERMS_TEXT, reply_markup=_contact_buttons("📋 See Plans", "see_plan"))
+    await message.reply_text(TERMS_TEXT, reply_markup=await _contact_buttons("📋 See Plans", "see_plan"))
 
 
 @app.on_message(filters.command("plan") & filters.private)
 async def plan(client, message):
-    await message.reply_text(_plan_text(), reply_markup=_contact_buttons("📜 See Terms", "see_terms"))
+    await message.reply_text(await _plan_text(), reply_markup=await _contact_buttons("📜 See Terms", "see_terms"))
 
 
 @app.on_callback_query(filters.regex(r"^see_plan$"))
 async def see_plan(client, callback_query):
-    await callback_query.message.edit_text(_plan_text(), reply_markup=_contact_buttons("📜 See Terms", "see_terms"))
+    await callback_query.message.edit_text(await _plan_text(), reply_markup=await _contact_buttons("📜 See Terms", "see_terms"))
     await callback_query.answer()
 
 
 @app.on_callback_query(filters.regex(r"^see_terms$"))
 async def see_terms(client, callback_query):
-    await callback_query.message.edit_text(TERMS_TEXT, reply_markup=_contact_buttons("📋 See Plans", "see_plan"))
+    await callback_query.message.edit_text(TERMS_TEXT, reply_markup=await _contact_buttons("📋 See Plans", "see_plan"))
     await callback_query.answer()

@@ -9,18 +9,16 @@ import asyncio
 import json
 from typing import Dict, Any, Optional
 from pyrogram import Client, filters
-from config import API_ID, API_HASH, LOG_GROUP, STRING, FREEMIUM_LIMIT, PREMIUM_LIMIT
-from utils.func import get_user_data, screenshot, thumbnail, get_video_metadata
+from config import API_ID, API_HASH
+from utils.func import get_bot_settings, get_user_data, screenshot, thumbnail, get_video_metadata
 from utils.func import get_shortener_config, get_user_data_key, process_text_with_rules, is_premium_user, E
 from shared_client import app as X
 from plugins.settings import rename_file, active_conversations as settings_convs
 from plugins.shortener import require_verified_or_prompt
-from plugins.start import subscribe as sub
 from utils.custom_filters import login_in_progress
 from utils.encrypt import dcs
 
 
-Y = None if not STRING else __import__('shared_client').userbot
 Z, P, UB, UC, emp = {}, {}, {}, {}, {}
 
 ACTIVE_USERS: Dict[str, Any] = {}
@@ -34,7 +32,7 @@ IGNORED_COMMANDS = [
     'redeem', 'gencode', 'single', 'generate', 'keyinfo',
     'encrypt', 'decrypt', 'keys', 'setbot', 'rembot', 'help',
     'plan', 'terms', 'settings', 'status', 'stats', 'add', 'rem',
-    'dl', 'adl', 'myplan', 'genkeys', 'shortener', 'verifyconfig',
+    'dl', 'adl', 'myplan', 'genkeys', 'shortener', 'verifyconfig', 'admin', 'adminsettings',
 ]
 
 
@@ -201,7 +199,7 @@ async def get_uclient(uid):
     if cl:
         return cl
     if not ud:
-        return ubot if ubot else Y
+        return ubot if ubot else None
     xxx = ud.get('session_string')
     if xxx:
         try:
@@ -219,8 +217,8 @@ async def get_uclient(uid):
             return gg
         except Exception as e:
             print(f'User client error: {e}')
-            return ubot if ubot else Y
-    return Y
+            return ubot if ubot else None
+    return ubot if ubot else None
 
 
 async def prog(c, t, C, h, m, st):
@@ -311,52 +309,6 @@ def _build_download_name(m) -> str:
     return f"file_{ts}"
 
 
-async def _send_large_file(client_y, c, m, f, tcid, ft, rtmid, d, p_id, st, file_ext):
-    user_thumb = thumbnail(d)
-    temp_thumb = None
-    try:
-        is_video = bool(m.video or (m.document and file_ext in VIDEO_EXTENSIONS))
-        is_audio = bool(m.audio or (m.document and file_ext in AUDIO_EXTENSIONS))
-        if is_video:
-            mtd = await get_video_metadata(f)
-            dur, h, w = mtd['duration'], mtd['height'], mtd['width']
-            th = user_thumb or await screenshot(f, dur, d)
-            if th and th != f"{d}.jpg":
-                temp_thumb = th
-            sent = await client_y.send_video(
-                LOG_GROUP, f, thumb=th, duration=dur, height=h, width=w,
-                caption=ft or None, progress=prog, progress_args=(c, d, p_id, st)
-            )
-        elif m.video_note:
-            sent = await client_y.send_video_note(
-                LOG_GROUP, f, progress=prog, progress_args=(c, d, p_id, st)
-            )
-        elif m.voice:
-            sent = await client_y.send_voice(
-                LOG_GROUP, f, caption=ft or None, progress=prog, progress_args=(c, d, p_id, st)
-            )
-        elif is_audio:
-            sent = await client_y.send_audio(
-                LOG_GROUP, f, thumb=user_thumb, caption=ft or None,
-                progress=prog, progress_args=(c, d, p_id, st)
-            )
-        elif m.photo:
-            sent = await client_y.send_photo(
-                LOG_GROUP, f, caption=ft or None, progress=prog, progress_args=(c, d, p_id, st)
-            )
-        else:
-            sent = await client_y.send_document(
-                LOG_GROUP, f, thumb=user_thumb, caption=ft or None,
-                progress=prog, progress_args=(c, d, p_id, st)
-            )
-
-        await c.copy_message(tcid, LOG_GROUP, sent.id, reply_to_message_id=rtmid)
-        return 'Done (Large file).'
-    finally:
-        if temp_thumb and os.path.exists(temp_thumb):
-            os.remove(temp_thumb)
-
-
 async def process_msg(c, u, m, d, lt, uid, i):
     d = int(d)
     f = None
@@ -413,14 +365,9 @@ async def process_msg(c, u, m, d, lt, uid, i):
             file_ext = os.path.splitext(f)[1].lower()
             th = thumbnail(d)
 
-            if fsize_gb > 2 and Y:
-                if not LOG_GROUP:
-                    await c.edit_message_text(d, p.id, 'LOG_GROUP is not configured for >2GB uploads.')
-                    return 'Failed.'
-                st = time.time()
-                await c.edit_message_text(d, p.id, 'File is larger than 2GB. Using alternative method...')
-                await upd_dlg(Y)
-                return await _send_large_file(Y, c, m, f, tcid, ft, rtmid, d, p.id, st, file_ext)
+            if fsize_gb > 2:
+                await c.edit_message_text(d, p.id, 'File is larger than 2GB (not supported).')
+                return 'Failed.'
 
             await c.edit_message_text(d, p.id, 'Uploading...')
             st = time.time()
@@ -515,12 +462,11 @@ async def process_cmd(c, m):
         if cfg.get("enabled"):
             await require_verified_or_prompt(c, m)
             return
-        if FREEMIUM_LIMIT == 0:
+        settings = await get_bot_settings()
+        if settings.get("freemium_limit", 0) == 0:
             await m.reply_text("This bot does not provide free services, get a subscription from OWNER.")
             return
 
-    if await sub(c, m) == 1:
-        return
     pro = await m.reply_text('Doing some checks hold on...')
 
     if is_user_active(uid):
@@ -635,7 +581,12 @@ async def text_handler(c, m):
             await m.reply_text('Enter a number greater than 0.')
             return
 
-        maxlimit = PREMIUM_LIMIT if await is_premium_user(uid) else FREEMIUM_LIMIT
+        settings = await get_bot_settings()
+        maxlimit = (
+            settings.get("premium_limit", 500)
+            if await is_premium_user(uid)
+            else settings.get("freemium_limit", 0)
+        )
         if count > maxlimit:
             await m.reply_text(f'Maximum limit is {maxlimit}.')
             return
