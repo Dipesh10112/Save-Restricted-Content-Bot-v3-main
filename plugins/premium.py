@@ -1,53 +1,32 @@
-# Copyright (c) 2025 Gagan : https://github.com/devgaganin.  
-# Licensed under the GNU General Public License v3.0.  
+# Copyright (c) 2025 Gagan : https://github.com/devgaganin.
+# Licensed under the GNU General Public License v3.0.
 # See LICENSE file in the repository root for full license text.
 
+import asyncio
 import io
 import random
+from collections import deque
+from urllib.parse import urlparse
+
 import aiohttp
-from shared_client import client as bot_client, app
+from pyrogram import filters
+from pyrogram.types import InlineKeyboardButton as IK, InlineKeyboardMarkup as IKM
 from telethon import events
+
 from config import OWNER_ID, JOIN_LINK, ADMIN_CONTACT
-from utils.func import (
-    add_premium_user,
-    is_private_chat,
-    format_ist,
-    START_CAPTION,
-)
+from plugins.start import subscribe
+from shared_client import client as bot_client, app
+from utils.func import add_premium_user, is_private_chat, format_ist, START_CAPTION
 
 ANIME_SFW_CATEGORIES = ("neko", "waifu", "kitsune", "husbando")
 ANIME_API_HEADERS = {"User-Agent": "SaveRestrictedContentBot/3.0"}
+_ANIME_BATCH_SIZE = 20
+_MAX_FILE_ID_CACHE = 50
 
-
-async def _fetch_random_sfw_anime_photo():
-    category = random.choice(ANIME_SFW_CATEGORIES)
-    api_url = f"https://nekos.best/api/v2/{category}"
-    timeout = aiohttp.ClientTimeout(total=8)
-    async with aiohttp.ClientSession(timeout=timeout, headers=ANIME_API_HEADERS) as session:
-        async with session.get(api_url) as resp:
-            if resp.status != 200:
-                return None
-            data = await resp.json()
-            results = data.get("results") or []
-            if not results or not results[0].get("url"):
-                return None
-            image_url = results[0]["url"]
-
-        async with session.get(image_url) as img_resp:
-            if img_resp.status != 200:
-                return None
-            img_bytes = await img_resp.read()
-            if not img_bytes:
-                return None
-            ext = image_url.rsplit(".", 1)[-1].lower()
-            if ext not in ("png", "jpg", "jpeg", "webp"):
-                ext = "png"
-            buf = io.BytesIO(img_bytes)
-            buf.name = f"anime.{ext}"
-            return buf
-from pyrogram import filters
-from pyrogram.types import InlineKeyboardButton as IK, InlineKeyboardMarkup as IKM
-from plugins.start import subscribe
+_http_session: aiohttp.ClientSession | None = None
+_anime_url_queue: deque[str] = deque()
+_anime_file_id_cache: deque[str] = deque(maxlen=_MAX_FILE_ID_CACHE)
+_refill_task: asyncio.Task | None = None
 
 VALID_UNITS = {
     'min', 'mins', 'minute', 'minutes',
@@ -61,7 +40,66 @@ VALID_UNITS = {
 
 
 def _is_valid_url(url: str) -> bool:
-    return bool(url and url.startswith(("http://", "https://", "tg://")))
+    if not url or any(ch.isspace() for ch in url):
+        return False
+    parsed = urlparse(url)
+    return parsed.scheme in ("http", "https", "tg") and bool(parsed.netloc)
+
+
+async def _get_http_session() -> aiohttp.ClientSession:
+    global _http_session
+    if _http_session is None or _http_session.closed:
+        timeout = aiohttp.ClientTimeout(total=5)
+        _http_session = aiohttp.ClientSession(timeout=timeout, headers=ANIME_API_HEADERS)
+    return _http_session
+
+
+async def _refill_anime_urls():
+    try:
+        category = random.choice(ANIME_SFW_CATEGORIES)
+        api_url = f"https://nekos.best/api/v2/{category}?amount={_ANIME_BATCH_SIZE}"
+        session = await _get_http_session()
+        async with session.get(api_url) as resp:
+            if resp.status != 200:
+                return
+            data = await resp.json()
+            urls = [item["url"] for item in (data.get("results") or []) if item.get("url")]
+            random.shuffle(urls)
+            _anime_url_queue.extend(urls)
+    except Exception as e:
+        print(f"Could not refill random SFW anime URLs: {e}", flush=True)
+
+
+def _schedule_refill():
+    global _refill_task
+    if len(_anime_url_queue) < 5 and (_refill_task is None or _refill_task.done()):
+        _refill_task = asyncio.create_task(_refill_anime_urls())
+
+
+async def _get_next_anime_url() -> str | None:
+    if not _anime_url_queue:
+        await _refill_anime_urls()
+    if not _anime_url_queue:
+        return None
+    url = _anime_url_queue.popleft()
+    _schedule_refill()
+    return url
+
+
+async def _download_anime_bytes(image_url: str):
+    session = await _get_http_session()
+    async with session.get(image_url) as img_resp:
+        if img_resp.status != 200:
+            return None
+        img_bytes = await img_resp.read()
+        if not img_bytes:
+            return None
+        ext = image_url.rsplit(".", 1)[-1].split("?", 1)[0].lower()
+        if ext not in ("png", "jpg", "jpeg", "webp"):
+            ext = "png"
+        buf = io.BytesIO(img_bytes)
+        buf.name = f"anime.{ext}"
+        return buf
 
 
 @bot_client.on(events.NewMessage(pattern=r'^/add(?:@\w+)?(?:\s|$)'))
@@ -138,16 +176,60 @@ async def start_handler(client, message):
         rows.append(link_row)
     kb = IKM(rows)
 
-    try:
-        photo = await _fetch_random_sfw_anime_photo()
-        if photo is not None:
+    # Fast path: once we have a pool of cached Telegram file_ids, serve immediately (~0.1s)
+    if len(_anime_file_id_cache) >= 10:
+        _schedule_refill()
+        try:
             await message.reply_photo(
-                photo,
+                random.choice(_anime_file_id_cache),
                 caption=START_CAPTION,
                 reply_markup=kb,
             )
             return
-    except Exception as e:
-        print(f"Could not fetch random SFW anime photo: {e}", flush=True)
+        except Exception:
+            pass
+
+    image_url = await _get_next_anime_url()
+    if image_url:
+        try:
+            sent = await message.reply_photo(
+                image_url,
+                caption=START_CAPTION,
+                reply_markup=kb,
+            )
+            if sent and getattr(sent, "photo", None):
+                _anime_file_id_cache.append(sent.photo.file_id)
+            return
+        except Exception as url_err:
+            print(f"Direct anime URL failed, falling back to bytes: {url_err}", flush=True)
+            try:
+                photo = await _download_anime_bytes(image_url)
+                if photo is not None:
+                    sent = await message.reply_photo(
+                        photo,
+                        caption=START_CAPTION,
+                        reply_markup=kb,
+                    )
+                    if sent and getattr(sent, "photo", None):
+                        _anime_file_id_cache.append(sent.photo.file_id)
+                    return
+            except Exception as byte_err:
+                print(f"Anime bytes fallback failed: {byte_err}", flush=True)
+
+    # Fallback to any cached file_id before plain text
+    if _anime_file_id_cache:
+        try:
+            await message.reply_photo(
+                random.choice(_anime_file_id_cache),
+                caption=START_CAPTION,
+                reply_markup=kb,
+            )
+            return
+        except Exception:
+            pass
 
     await message.reply_text(START_CAPTION, reply_markup=kb)
+
+
+async def run_premium_plugin():
+    asyncio.create_task(_refill_anime_urls())
