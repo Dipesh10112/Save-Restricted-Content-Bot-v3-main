@@ -37,6 +37,7 @@ statistics_collection = db["statistics"]
 codedb = db["redeem_code"]
 settings_collection = db["settings"]
 verify_tokens_collection = db["verify_tokens"]
+start_photos_collection = db["start_photos"]
 
 START_CAPTION = (
     "Hey there! 👋 Ready to see what I can do?\n\n"
@@ -68,6 +69,7 @@ async def ensure_indexes():
     await premium_users_collection.create_index("user_id", unique=True)
     await verify_tokens_collection.create_index("token", unique=True)
     await verify_tokens_collection.create_index("created_at", expireAfterSeconds=3600)
+    await start_photos_collection.create_index("slot", unique=True)
 
 
 _PRIVATE_LINK_RE = re.compile(
