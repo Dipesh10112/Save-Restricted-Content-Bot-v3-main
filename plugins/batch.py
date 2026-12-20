@@ -33,7 +33,7 @@ IGNORED_COMMANDS = [
     'redeem', 'gencode', 'single', 'generate', 'keyinfo',
     'encrypt', 'decrypt', 'keys', 'setbot', 'rembot', 'help',
     'plan', 'terms', 'settings', 'status', 'stats', 'add', 'rem',
-    'dl', 'adl', 'myplan',
+    'dl', 'adl', 'myplan', 'genkeys',
 ]
 
 

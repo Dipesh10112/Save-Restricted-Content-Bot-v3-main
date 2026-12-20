@@ -94,12 +94,18 @@ async def start_handler(client, message):
     if subscription_status == 1:
         return
 
-    rows = []
+    rows = [[
+        IK("🔑 Login", callback_data="start_login"),
+        IK("❓ Help", callback_data="start_help"),
+    ]]
+    link_row = []
     if _is_valid_url(JOIN_LINK):
-        rows.append([IK("Join Channel", url=JOIN_LINK)])
+        link_row.append(IK("📢 Join Channel", url=JOIN_LINK))
     if _is_valid_url(ADMIN_CONTACT):
-        rows.append([IK("Get Premium", url=ADMIN_CONTACT)])
-    kb = IKM(rows) if rows else None
+        link_row.append(IK("💬 Contact Admin", url=ADMIN_CONTACT))
+    if link_row:
+        rows.append(link_row)
+    kb = IKM(rows)
 
     try:
         banner_msg = await asyncio.wait_for(

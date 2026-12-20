@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 from pyrogram import Client, filters
+from pyrogram.enums import ChatType
 from pyrogram.errors import BadRequest, SessionPasswordNeeded, PhoneCodeInvalid, PhoneCodeExpired, MessageNotModified
 from config import API_HASH, API_ID
 from shared_client import app as bot
@@ -66,11 +67,7 @@ async def _delete_later(message, delay=5):
     await _safe_delete(message)
 
 
-@bot.on_message(filters.command('login') & filters.private)
-async def login_command(client, message):
-    if not message.from_user:
-        return
-    user_id = message.from_user.id
+async def start_login_flow(message, user_id, delete_source=True):
     old_cache = login_cache.pop(user_id, None)
     if old_cache and 'temp_client' in old_cache:
         try:
@@ -78,12 +75,32 @@ async def login_command(client, message):
         except Exception:
             pass
     set_user_step(user_id, STEP_PHONE)
-    await _safe_delete(message)
+    if delete_source:
+        await _safe_delete(message)
     status_msg = await message.reply(
         "Please send your phone number with country code\n"
-        "Example: `+12345678900`"
+        "Example: `+12345678900`\n\n"
+        "(Send /cancel to cancel)"
     )
     login_cache[user_id] = {'status_msg': status_msg}
+
+
+@bot.on_message(filters.command('login') & filters.private)
+async def login_command(client, message):
+    if not message.from_user:
+        return
+    await start_login_flow(message, message.from_user.id, delete_source=True)
+
+
+@bot.on_callback_query(filters.regex(r"^start_login$"))
+async def login_button_callback(client, callback_query):
+    if not callback_query.from_user or not callback_query.message:
+        return
+    if callback_query.message.chat.type != ChatType.PRIVATE:
+        await callback_query.answer("Please use /login in private chat.", show_alert=True)
+        return
+    await callback_query.answer()
+    await start_login_flow(callback_query.message, callback_query.from_user.id, delete_source=False)
 
 
 @bot.on_message(filters.command("setbot") & filters.private)

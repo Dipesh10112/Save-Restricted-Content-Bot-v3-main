@@ -2,6 +2,7 @@
 # Licensed under the GNU General Public License v3.0.
 # See LICENSE file in the repository root for full license text.
 
+import secrets
 from shared_client import app
 from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus
@@ -87,6 +88,8 @@ async def set_commands_cmd(_, message):
         BotCommand("add", "➕ Add user to premium (Owner)"),
         BotCommand("rem", "➖ Remove from premium (Owner)"),
         BotCommand("stats", "📊 Get bot stats (Owner)"),
+        BotCommand("set", "🛠️ Set bot command menu (Owner)"),
+        BotCommand("genkeys", "🔐 Generate MASTER_KEY & IV_KEY (Owner)"),
         BotCommand("settings", "⚙️ Personalize things"),
         BotCommand("plan", "🗓️ Check premium plans"),
         BotCommand("terms", "🥺 Terms and conditions"),
@@ -98,44 +101,75 @@ async def set_commands_cmd(_, message):
     await message.reply("✅ Commands configured successfully!")
 
 
+@app.on_message(filters.command("genkeys") & filters.private)
+async def genkeys_cmd(_, message):
+    if not message.from_user:
+        return
+    if message.from_user.id not in OWNER_ID:
+        await message.reply("You are not authorized to use this command.")
+        return
+    master_key = secrets.token_hex(16)
+    iv_key = secrets.token_hex(8)
+    await message.reply_text(
+        "🔐 **New Encryption Keys Generated**\n\n"
+        f"**MASTER_KEY:**\n`{master_key}`\n\n"
+        f"**IV_KEY:**\n`{iv_key}`\n\n"
+        "⚠️ **Steps:**\n"
+        "1. Paste these into **Render Dashboard → Environment**.\n"
+        "2. Do **not** change them later (changing invalidates saved user logins).\n"
+        "3. Delete this message after copying for security.",
+        protect_content=True,
+    )
+
+
 help_pages = [
     (
         "📝 **Bot Commands Overview (1/2)**:\n\n"
-        "1. **/login**\n"
+        "1. **/start**\n"
+        "> Start the bot\n\n"
+        "2. **/help**\n"
+        "> Show all available commands\n\n"
+        "3. **/login**\n"
         "> Log into the bot for private channel/group access\n\n"
-        "2. **/setbot `<token>`**\n"
+        "4. **/logout**\n"
+        "> Log out and delete your saved session\n\n"
+        "5. **/setbot `<token>`**\n"
         "> Register your custom bot token (required for /single and /batch)\n\n"
-        "3. **/rembot**\n"
+        "6. **/rembot**\n"
         "> Remove your custom bot token\n\n"
-        "4. **/single**\n"
+        "7. **/single**\n"
         "> Process a single Telegram message link\n\n"
-        "5. **/batch**\n"
+        "8. **/batch**\n"
         "> Bulk extraction for multiple consecutive posts\n\n"
-        "6. **/dl `<link>`**\n"
-        "> Download videos from yt-dlp supported sites\n\n"
-        "7. **/adl `<link>`**\n"
-        "> Download audio (MP3) from yt-dlp supported sites\n\n"
-        "8. **/cancel** | **/stop**\n"
-        "> Cancel ongoing login, settings, or batch process\n"
+        "9. **/cancel**\n"
+        "> Cancel ongoing login, settings, or batch process\n\n"
+        "10. **/stop**\n"
+        "> Cancel active batch process\n"
     ),
     (
         "📝 **Bot Commands Overview (2/2)**:\n\n"
-        "9. **/logout**\n"
-        "> Log out and delete your saved session\n\n"
-        "10. **/status**\n"
-        "> Check login, custom bot, and premium status\n\n"
-        "11. **/plan**\n"
-        "> View premium plan details\n\n"
-        "12. **/add `<userID> <value> <unit>`** *(Owner)*\n"
-        "> Grant premium subscription\n\n"
-        "13. **/rem `<userID>`** *(Owner)*\n"
-        "> Remove premium subscription\n\n"
-        "14. **/stats** *(Owner)*\n"
-        "> View bot user and batch statistics\n\n"
-        "15. **/terms**\n"
-        "> Terms and conditions\n\n"
-        "16. **/settings**\n"
+        "11. **/dl `<link>`**\n"
+        "> Download videos from yt-dlp supported sites\n\n"
+        "12. **/adl `<link>`**\n"
+        "> Download audio (MP3) from yt-dlp supported sites\n\n"
+        "13. **/settings**\n"
         "> Set Chat ID (or Topic), Rename Tag, Caption, Replace/Delete Words, Thumbnail, Session Login, Reset\n\n"
+        "14. **/status**\n"
+        "> Check login, custom bot, and premium status\n\n"
+        "15. **/plan**\n"
+        "> View premium plan details\n\n"
+        "16. **/terms**\n"
+        "> Terms and conditions\n\n"
+        "17. **/add `<userID> <value> <unit>`** *(Owner)*\n"
+        "> Grant premium subscription\n\n"
+        "18. **/rem `<userID>`** *(Owner)*\n"
+        "> Remove premium subscription\n\n"
+        "19. **/stats** *(Owner)*\n"
+        "> View bot user and batch statistics\n\n"
+        "20. **/set** *(Owner)*\n"
+        "> Configure the bot command menu in Telegram\n\n"
+        "21. **/genkeys** *(Owner)*\n"
+        "> Generate new MASTER_KEY & IV_KEY for Render/env setup\n\n"
         "**__Powered by Team SPY__**"
     )
 ]
@@ -168,6 +202,14 @@ async def help_cmd(client, message):
     if join == 1:
         return
     await send_or_edit_help_page(client, message, 0, edit=False)
+
+
+@app.on_callback_query(filters.regex(r"^start_help$"))
+async def help_button_callback(client, callback_query):
+    if not callback_query.from_user or not callback_query.message:
+        return
+    await callback_query.answer()
+    await send_or_edit_help_page(client, callback_query.message, 0, edit=False)
 
 
 @app.on_callback_query(filters.regex(r"^help_(prev|next)_(\d+)$"))
