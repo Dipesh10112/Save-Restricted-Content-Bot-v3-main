@@ -9,6 +9,7 @@ from utils.func import (
     is_private_chat,
     get_display_name,
     get_user_data,
+    invalidate_premium_cache,
     users_collection,
     premium_users_collection,
     is_premium_user,
@@ -109,6 +110,7 @@ async def remove_premium_handler(event):
             logger.warning(f'Could not get target user name: {e}')
         result = await premium_users_collection.delete_one({'user_id': int(target_user_id)})
         if result.deleted_count > 0:
+            invalidate_premium_cache(target_user_id)
             await event.respond(
                 f'✅ Premium subscription successfully removed from {target_name} ({target_user_id}).'
             )

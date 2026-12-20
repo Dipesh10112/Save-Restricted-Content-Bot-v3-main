@@ -15,6 +15,7 @@ from utils.func import (
     update_shortener_config,
 )
 from utils.shortener import (
+    build_generate_key_prompt,
     build_verification_prompt,
     format_hours_label,
     is_valid_url,
@@ -65,7 +66,7 @@ _ADMIN_FIELD_PROMPTS = {
 }
 
 
-async def require_verified_or_prompt(client, message, extra_notice: str = "") -> bool:
+async def require_verified_or_prompt(client, message, extra_notice: str = "", ask_generate: bool = False) -> bool:
     """Return True if user is owner/premium OR shortener is OFF; else send verification prompt."""
     if not message.from_user:
         return False
@@ -76,9 +77,14 @@ async def require_verified_or_prompt(client, message, extra_notice: str = "") ->
     if not cfg.get("enabled"):
         return True
     uname = message.from_user.first_name or "User"
-    prompt_text, prompt_kb = await build_verification_prompt(
-        client, uid, user_name=uname, extra_notice=extra_notice
-    )
+    if ask_generate:
+        prompt_text, prompt_kb = await build_generate_key_prompt(
+            uid, user_name=uname, extra_notice=extra_notice
+        )
+    else:
+        prompt_text, prompt_kb = await build_verification_prompt(
+            client, uid, user_name=uname, extra_notice=extra_notice
+        )
     await message.reply_text(
         prompt_text,
         reply_markup=prompt_kb,
@@ -86,6 +92,46 @@ async def require_verified_or_prompt(client, message, extra_notice: str = "") ->
         disable_web_page_preview=True,
     )
     return False
+
+
+@app.on_callback_query(filters.regex(r"^verify_gen_key$"))
+async def handle_generate_key_callback(client, query):
+    if not query.from_user or not query.message:
+        return
+    uid = query.from_user.id
+    if await is_premium_user(uid):
+        await query.answer("✅ You are already verified! Send /start.", show_alert=True)
+        return
+    cfg = await get_shortener_config()
+    if not cfg.get("enabled"):
+        await query.answer("ℹ️ Shortener is disabled. Send /start.", show_alert=True)
+        return
+
+    await query.answer("Generating verification link...")
+    try:
+        await query.message.edit_text(
+            "⏳ <b>Generating your verification link...</b>",
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception:
+        pass
+
+    uname = query.from_user.first_name or "User"
+    prompt_text, prompt_kb = await build_verification_prompt(client, uid, user_name=uname)
+    try:
+        await query.message.edit_text(
+            prompt_text,
+            reply_markup=prompt_kb,
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
+    except Exception:
+        await query.message.reply_text(
+            prompt_text,
+            reply_markup=prompt_kb,
+            parse_mode=ParseMode.HTML,
+            disable_web_page_preview=True,
+        )
 
 
 async def _show_admin_panel(target_msg, notice: str = "", edit: bool = False):

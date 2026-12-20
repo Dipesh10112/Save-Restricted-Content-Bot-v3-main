@@ -15,7 +15,6 @@ from pyrogram.types import InlineKeyboardButton as IK, InlineKeyboardMarkup as I
 from telethon import events
 
 from config import OWNER_ID
-from plugins.shortener import require_verified_or_prompt
 from shared_client import client as bot_client, app
 from utils.func import (
     add_premium_user,
@@ -28,7 +27,7 @@ from utils.func import (
     start_photos_collection,
     START_CAPTION,
 )
-from utils.shortener import build_verification_prompt, format_hours_label, is_valid_url
+from utils.shortener import build_generate_key_prompt, format_hours_label, is_valid_url
 
 ANIME_SFW_CATEGORIES = ("neko", "waifu", "kitsune", "husbando")
 ANIME_API_HEADERS = {"User-Agent": "SaveRestrictedContentBot/3.0"}
@@ -65,9 +64,9 @@ def _compress_to_jpeg(raw_bytes: bytes) -> tuple[bytes, str]:
                 img = img.convert("RGB")
             elif img.mode != "RGB":
                 img = img.convert("RGB")
-            img.thumbnail((1280, 1280))
+            img.thumbnail((1024, 1024))
             out = io.BytesIO()
-            img.save(out, format="JPEG", quality=85, optimize=True)
+            img.save(out, format="JPEG", quality=80, optimize=True)
             return out.getvalue(), "jpg"
     except Exception:
         return raw_bytes, "png"
@@ -290,6 +289,7 @@ async def start_handler(client, message):
     parts = (message.text or "").split(maxsplit=1)
     payload = parts[1].strip() if len(parts) == 2 else ""
 
+    is_prem = await is_premium_user(uid)
     if payload.startswith("verify_"):
         v_token = payload[len("verify_"):].strip()
         v_res = await consume_verify_token(uid, v_token)
@@ -312,10 +312,10 @@ async def start_handler(client, message):
             "invalid": "❌ <b>Invalid verification token!</b> Niche diye link se verify karein:",
         }
         notice = reason_map.get(v_res.get("reason"), reason_map["invalid"])
-        if not await is_premium_user(uid):
+        if not is_prem:
             uname = message.from_user.first_name or "User"
-            prompt_text, prompt_kb = await build_verification_prompt(
-                client, uid, user_name=uname, extra_notice=notice
+            prompt_text, prompt_kb = await build_generate_key_prompt(
+                uid, user_name=uname, extra_notice=notice
             )
             await message.reply_text(
                 prompt_text,
@@ -325,10 +325,18 @@ async def start_handler(client, message):
             )
             return
 
-    cfg = await get_shortener_config()
-    if cfg.get("enabled") and not await is_premium_user(uid):
-        await require_verified_or_prompt(client, message)
-        return
+    if not is_prem:
+        cfg = await get_shortener_config()
+        if cfg.get("enabled"):
+            uname = message.from_user.first_name or "User"
+            prompt_text, prompt_kb = await build_generate_key_prompt(uid, user_name=uname)
+            await message.reply_text(
+                prompt_text,
+                reply_markup=prompt_kb,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+            return
 
     try:
         sent = await _send_start_photo(message, kb)

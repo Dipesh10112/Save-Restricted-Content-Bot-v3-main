@@ -170,6 +170,41 @@ async def _build_prompt_parts(
     return err_text, rows
 
 
+async def build_generate_key_prompt(
+    user_id: int,
+    user_name: str = "User",
+    extra_notice: str = "",
+) -> tuple[str, KM]:
+    """Fast /start prompt before calling the shortener API: shows a Generate Key button."""
+    cfg = await get_shortener_config()
+    settings = await get_bot_settings()
+    join_link = settings.get("join_link", "")
+    admin_contact = settings.get("admin_contact", "")
+    hours_lbl = format_hours_label(cfg["expire_hours"])
+    safe_name = html.escape(str(user_name or "User"))
+    uid = int(user_id)
+
+    rows = [[KB("🔑 Generate Key", callback_data="verify_gen_key")]]
+    link_row = []
+    if is_valid_url(join_link):
+        link_row.append(KB("📢 Join Channel", url=join_link))
+    if is_valid_url(admin_contact):
+        link_row.append(KB("💬 Contact Admin", url=admin_contact))
+    if link_row:
+        rows.append(link_row)
+
+    notice_block = f"{extra_notice}\n\n" if extra_notice else ""
+    text = (
+        f"{notice_block}"
+        f"🔐 <b>Verification Required!</b>\n\n"
+        f"Hello <b>{safe_name}</b> (<code>{uid}</code>),\n"
+        f"Bot use karne ke liye pehle niche <b>Generate Key</b> button dabakar apna verification link banayein.\n\n"
+        f"⏳ <b>Access Validity:</b> <code>{hours_lbl}</code>\n"
+        f"🔁 <i>{hours_lbl} ke baad access expire hone par aapko dobara verify karna hoga.</i>"
+    )
+    return text, KM(rows)
+
+
 async def build_verification_prompt(
     client,
     user_id: int,

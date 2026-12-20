@@ -322,6 +322,17 @@ async def get_video_metadata(file_path):
         return default_values
 
 
+_PREMIUM_CACHE_TTL = 30.0
+_premium_cache: dict[int, tuple[bool, float]] = {}
+
+
+def invalidate_premium_cache(user_id: int | None = None):
+    if user_id is None:
+        _premium_cache.clear()
+    else:
+        _premium_cache.pop(int(user_id), None)
+
+
 async def add_premium_user(user_id, duration_value, duration_unit):
     try:
         now = utc_now()
@@ -360,6 +371,7 @@ async def add_premium_user(user_id, duration_value, duration_unit):
             }},
             upsert=True
         )
+        invalidate_premium_cache(user_id)
 
         return True, expiry_date
     except Exception as e:
@@ -372,13 +384,19 @@ async def is_premium_user(user_id):
         uid = int(user_id)
         if uid in OWNER_ID:
             return True
-        user = await premium_users_collection.find_one({"user_id": uid})
+        now_mono = time.monotonic()
+        cached = _premium_cache.get(uid)
+        if cached is not None and cached[1] > now_mono:
+            return cached[0]
+        user = await premium_users_collection.find_one({"user_id": uid}, {"subscription_end": 1})
+        result = False
         if user and "subscription_end" in user:
             end = user["subscription_end"]
             if end.tzinfo is not None:
                 end = end.astimezone(timezone.utc).replace(tzinfo=None)
-            return utc_now() < end
-        return False
+            result = utc_now() < end
+        _premium_cache[uid] = (result, now_mono + _PREMIUM_CACHE_TTL)
+        return result
     except Exception as e:
         logger.error(f"Error checking premium status for {user_id}: {e}")
         return False
@@ -577,4 +595,5 @@ async def consume_verify_token(user_id: int, token: str, hours: float | None = N
         },
         upsert=True,
     )
+    invalidate_premium_cache(uid)
     return {"ok": True, "expires_at": new_exp, "hours": hours}
