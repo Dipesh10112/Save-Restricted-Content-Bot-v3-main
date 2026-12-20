@@ -2,6 +2,7 @@
 # Licensed under the GNU General Public License v3.0.  
 # See LICENSE file in the repository root for full license text.
 
+import asyncio
 from shared_client import client as bot_client, app
 from telethon import events
 from config import OWNER_ID, JOIN_LINK, ADMIN_CONTACT
@@ -101,7 +102,10 @@ async def start_handler(client, message):
     kb = IKM(rows) if rows else None
 
     try:
-        banner_msg = await app.get_messages(START_BANNER_CHANNEL, START_BANNER_MSG_ID)
+        banner_msg = await asyncio.wait_for(
+            app.get_messages(START_BANNER_CHANNEL, START_BANNER_MSG_ID),
+            timeout=5,
+        )
         if banner_msg and getattr(banner_msg, "photo", None):
             await message.reply_photo(
                 banner_msg.photo.file_id,
@@ -110,6 +114,6 @@ async def start_handler(client, message):
             )
             return
     except Exception as e:
-        print(f"Could not fetch start banner photo: {e}")
+        print(f"Could not fetch start banner photo: {e}", flush=True)
 
     await message.reply_text(START_CAPTION, reply_markup=kb)

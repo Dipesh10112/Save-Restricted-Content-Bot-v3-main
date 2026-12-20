@@ -17,17 +17,17 @@ async def start_client():
         raise ValueError("API_ID, API_HASH, and BOT_TOKEN must be set in environment variables.")
     if not client.is_connected():
         await client.start(bot_token=BOT_TOKEN)
-        print("SpyLib started...")
+        print("SpyLib started...", flush=True)
     if userbot is not None:
         try:
             await userbot.start()
-            print("Userbot started...")
+            print("Userbot started...", flush=True)
         except Exception as e:
-            print(f"Hey honey!! Check your premium string session, it may be invalid or expired: {e}")
+            print(f"Hey honey!! Check your premium string session, it may be invalid or expired: {e}", flush=True)
             sys.exit(1)
     if not app.is_connected:
         await app.start()
-        print("Pyro App Started...")
+        print("Pyro App Started...", flush=True)
     return client, app, userbot
 
 

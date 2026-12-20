@@ -64,11 +64,14 @@ async def status_handler(event):
     session_active = bool(user_data and user_data.get("session_string"))
     bot_active = bool(user_data and user_data.get("bot_token"))
 
-    premium_status = "❌ Not a premium member"
-    premium_details = await get_premium_details(user_id)
-    if premium_details:
-        formatted_expiry = format_ist(premium_details["subscription_end"])
-        premium_status = f"✅ Premium until {formatted_expiry} (IST)"
+    if user_id in OWNER_ID:
+        premium_status = "👑 Owner (Lifetime Premium)"
+    else:
+        premium_status = "❌ Not a premium member"
+        premium_details = await get_premium_details(user_id)
+        if premium_details:
+            formatted_expiry = format_ist(premium_details["subscription_end"])
+            premium_status = f"✅ Premium until {formatted_expiry} (IST)"
 
     await event.respond(
         "**Your current status:**\n\n"
