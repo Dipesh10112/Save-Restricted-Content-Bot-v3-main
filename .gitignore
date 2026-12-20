@@ -1,0 +1,18 @@
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# Telegram sessions & runtime state
+*.session
+*.session-journal
+active_users.json
+*.jpg
+thumb_*
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/

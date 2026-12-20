@@ -1,0 +1,96 @@
+{
+  "name": "Save Restricted Content Bot v3",
+  "description": "Save Restricted Content Bot by Team SPY",
+  "logo": "https://lh3.googleusercontent.com/-HPcn7AqepNg/AAAAAAAAAAI/AAAAAAAAAAA/ALKGfknb1BkQiq-8_KUVOYcNAJ4swKivDQ/photo.jpg",
+  "keywords": ["python3", "telegram", "MusicBot", "telegram-bot", "pyrogram"],
+  "repository": "https://github.com/devgaganin/save_restricted-content-telegram-bot-repo",
+  "success_url": "https://devgagan.in",
+  "env": {
+    "API_ID": {
+      "description": "Get this value from https://my.telegram.org",
+      "value": "",
+      "required": true
+    },
+    "API_HASH": {
+      "description": "Get this value from https://my.telegram.org",
+      "value": "",
+      "required": true
+    },
+    "BOT_TOKEN": {
+      "description": "Bot token from @BotFather",
+      "value": "",
+      "required": true
+    },
+    "MONGO_DB": {
+      "description": "MongoDB connection URL (https://cloud.mongodb.com)",
+      "value": "",
+      "required": true
+    },
+    "OWNER_ID": {
+      "description": "User ID(s) to be set as bot owner(s), separated by space (e.g., 1234 5678)",
+      "value": "",
+      "required": true
+    },
+    "DB_NAME": {
+      "description": "Database name for MongoDB (default: telegram_downloader)",
+      "value": "telegram_downloader",
+      "required": false
+    },
+    "STRING": {
+      "description": "Optional session string for logged-in user sessions",
+      "value": "",
+      "required": false
+    },
+    "FORCE_SUB": {
+      "description": "Optional channel ID (with -100 prefix) for forced subscription",
+      "value": "",
+      "required": false
+    },
+    "LOG_GROUP": {
+      "description": "Log channel/group ID (with -100 prefix) used for >2GB uploads",
+      "value": "",
+      "required": false
+    },
+    "MASTER_KEY": {
+      "description": "Secret master key used for session encryption",
+      "generator": "secret",
+      "required": true
+    },
+    "IV_KEY": {
+      "description": "Secret PBKDF2 salt used for session encryption key derivation",
+      "generator": "secret",
+      "required": true
+    },
+    "YT_COOKIES": {
+      "description": "Cookies for YouTube downloads (in Netscape format)",
+      "value": "",
+      "required": false
+    },
+    "INSTA_COOKIES": {
+      "description": "Cookies for Instagram downloads (in Netscape format)",
+      "value": "",
+      "required": false
+    },
+    "FREEMIUM_LIMIT": {
+      "description": "Batch limit for freemium users (0 disables free access)",
+      "value": "0",
+      "required": false
+    },
+    "PREMIUM_LIMIT": {
+      "description": "Batch limit for premium users",
+      "value": "500",
+      "required": false
+    },
+    "ADMIN_CONTACT": {
+      "description": "Optional admin contact URL (e.g., https://t.me/your_username)",
+      "value": "",
+      "required": false
+    },
+    "JOIN_LINK": {
+      "description": "Channel link shown on /start",
+      "value": "https://t.me/team_spy_pro",
+      "required": false
+    }
+  },
+  "stack": "container"
+}

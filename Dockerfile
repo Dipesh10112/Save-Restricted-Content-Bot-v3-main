@@ -1,0 +1,11 @@
+FROM python:3.10-slim
+RUN apt-get update && apt-get install -y --no-install-recommends git curl ffmpeg wget bash && apt-get clean && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY requirements.txt .
+
+RUN pip3 install --no-cache-dir wheel
+RUN pip3 install --no-cache-dir -U -r requirements.txt
+COPY . .
+EXPOSE 5000
+
+CMD ["sh", "-c", "python3 app.py & WEB_PID=$!; python3 main.py; STATUS=$?; kill $WEB_PID 2>/dev/null || true; exit $STATUS"]
