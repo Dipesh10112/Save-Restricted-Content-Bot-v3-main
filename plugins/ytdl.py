@@ -26,7 +26,8 @@ from concurrent.futures import ThreadPoolExecutor
 from shared_client import client, app
 from telethon import events
 from telethon.tl.types import DocumentAttributeVideo
-from utils.func import get_video_metadata, screenshot
+from utils.func import get_shortener_config, get_video_metadata, is_premium_user, screenshot
+from utils.shortener import build_telethon_verification_prompt
 from devgagantools import fast_upload
 from config import YT_COOKIES, INSTA_COOKIES
 from mutagen.id3 import ID3, TIT2, TPE1, COMM, APIC
@@ -170,6 +171,14 @@ async def process_audio(client, event, url, cookies=None):
 @client.on(events.NewMessage(pattern=r'^/adl(?:@\w+)?(?:\s|$)'))
 async def adl_handler(event):
     user_id = event.sender_id
+    if not await is_premium_user(user_id):
+        cfg = await get_shortener_config()
+        if cfg.get("enabled"):
+            sender = await event.get_sender()
+            uname = getattr(sender, "first_name", None) or "User"
+            txt, btns = await build_telethon_verification_prompt(app, user_id, user_name=uname)
+            await event.reply(txt, buttons=btns, parse_mode="html", link_preview=False)
+            return
     if user_id in ongoing_downloads:
         await event.reply("**You already have an ongoing download. Please wait until it completes!**")
         return
@@ -227,6 +236,14 @@ def download_video(url, ydl_opts):
 @client.on(events.NewMessage(pattern=r'^/dl(?:@\w+)?(?:\s|$)'))
 async def dl_handler(event):
     user_id = event.sender_id
+    if not await is_premium_user(user_id):
+        cfg = await get_shortener_config()
+        if cfg.get("enabled"):
+            sender = await event.get_sender()
+            uname = getattr(sender, "first_name", None) or "User"
+            txt, btns = await build_telethon_verification_prompt(app, user_id, user_name=uname)
+            await event.reply(txt, buttons=btns, parse_mode="html", link_preview=False)
+            return
 
     if user_id in ongoing_downloads:
         await event.reply("**You already have an ongoing ytdlp download. Please wait until it completes!**")

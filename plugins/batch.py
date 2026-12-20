@@ -11,9 +11,10 @@ from typing import Dict, Any, Optional
 from pyrogram import Client, filters
 from config import API_ID, API_HASH, LOG_GROUP, STRING, FREEMIUM_LIMIT, PREMIUM_LIMIT
 from utils.func import get_user_data, screenshot, thumbnail, get_video_metadata
-from utils.func import get_user_data_key, process_text_with_rules, is_premium_user, E
+from utils.func import get_shortener_config, get_user_data_key, process_text_with_rules, is_premium_user, E
 from shared_client import app as X
 from plugins.settings import rename_file, active_conversations as settings_convs
+from plugins.shortener import require_verified_or_prompt
 from plugins.start import subscribe as sub
 from utils.custom_filters import login_in_progress
 from utils.encrypt import dcs
@@ -33,7 +34,7 @@ IGNORED_COMMANDS = [
     'redeem', 'gencode', 'single', 'generate', 'keyinfo',
     'encrypt', 'decrypt', 'keys', 'setbot', 'rembot', 'help',
     'plan', 'terms', 'settings', 'status', 'stats', 'add', 'rem',
-    'dl', 'adl', 'myplan', 'genkeys',
+    'dl', 'adl', 'myplan', 'genkeys', 'shortener', 'verifyconfig',
 ]
 
 
@@ -509,9 +510,14 @@ async def process_cmd(c, m):
     uid = m.from_user.id
     cmd = m.command[0]
 
-    if FREEMIUM_LIMIT == 0 and not await is_premium_user(uid):
-        await m.reply_text("This bot does not provide free services, get a subscription from OWNER.")
-        return
+    if not await is_premium_user(uid):
+        cfg = await get_shortener_config()
+        if cfg.get("enabled"):
+            await require_verified_or_prompt(c, m)
+            return
+        if FREEMIUM_LIMIT == 0:
+            await m.reply_text("This bot does not provide free services, get a subscription from OWNER.")
+            return
 
     if await sub(c, m) == 1:
         return

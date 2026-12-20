@@ -71,6 +71,16 @@ PREMIUM_LIMIT  = _parse_int(os.getenv("PREMIUM_LIMIT", "500"), 500)
 JOIN_LINK     = os.getenv("JOIN_LINK", "").strip()
 ADMIN_CONTACT = os.getenv("ADMIN_CONTACT", "").strip()
 
+# ─── URL SHORTENER VERIFICATION (OPTIONAL) ─────────────────────────────────────
+SHORTENER_ENABLED   = os.getenv("SHORTENER_ENABLED", "true").strip().lower() in {"1", "true", "yes", "on"}
+SHORTENER_URL       = os.getenv("SHORTENER_URL", "").strip()
+SHORTENER_API       = os.getenv("SHORTENER_API", "").strip()
+TUTORIAL_VIDEO      = os.getenv("TUTORIAL_VIDEO", "").strip()
+try:
+    VERIFY_EXPIRE_HOURS = float(os.getenv("VERIFY_EXPIRE_HOURS", "4").strip() or "4")
+except (TypeError, ValueError):
+    VERIFY_EXPIRE_HOURS = 4.0
+
 # ════════════════════════════════════════════════════════════════════════════════
 # ░ DEVGAGAN
 # ════════════════════════════════════════════════════════════════════════════════

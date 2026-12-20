@@ -6,13 +6,22 @@ import concurrent.futures
 import time
 import os
 import re
+import secrets
 import uuid
 import cv2
 import logging
 import asyncio
 from datetime import datetime, timedelta, timezone
 from motor.motor_asyncio import AsyncIOMotorClient
-from config import MONGO_DB as MONGO_URI, DB_NAME, OWNER_ID
+from config import (
+    MONGO_DB as MONGO_URI,
+    DB_NAME,
+    OWNER_ID,
+    SHORTENER_ENABLED,
+    SHORTENER_URL,
+    SHORTENER_API,
+    VERIFY_EXPIRE_HOURS,
+)
 
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -26,13 +35,15 @@ users_collection = db["users"]
 premium_users_collection = db["premium_users"]
 statistics_collection = db["statistics"]
 codedb = db["redeem_code"]
+settings_collection = db["settings"]
+verify_tokens_collection = db["verify_tokens"]
 
 START_CAPTION = (
-    "Hi 👋 Welcome, Wanna intro...?\n\n"
-    "✳️ I can save posts from channels or groups where forwarding is off. "
-    "I can download videos/audio from YT, INSTA, ... social platforms\n"
-    "✳️ Simply send the post link of a public channel. For private channels, "
-    "do /login. Send /help to know more."
+    "Hey there! 👋 Ready to see what I can do?\n\n"
+    "✨ 𝐈 𝐜𝐚𝐧 𝐬𝐚𝐯𝐞 𝐫𝐞𝐬𝐭𝐫𝐢𝐜𝐭𝐞𝐝 𝐩𝐨𝐬𝐭𝐬 𝐟𝐫𝐨𝐦 𝐜𝐡𝐚𝐧𝐧𝐞𝐥𝐬 & 𝐠𝐫𝐨𝐮𝐩𝐬, "
+    "𝐚𝐧𝐝 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐯𝐢𝐝𝐞𝐨𝐬/𝐚𝐮𝐝𝐢𝐨 𝐟𝐫𝐨𝐦 𝐘𝐓, 𝐈𝐧𝐬𝐭𝐚, 𝐚𝐧𝐝 𝐨𝐭𝐡𝐞𝐫 𝐬𝐨𝐜𝐢𝐚𝐥 𝐩𝐥𝐚𝐭𝐟𝐨𝐫𝐦𝐬.\n"
+    "✨ 𝐉𝐮𝐬𝐭 𝐝𝐫𝐨𝐩 𝐚 𝐩𝐮𝐛𝐥𝐢𝐜 𝐩𝐨𝐬𝐭 𝐥𝐢𝐧𝐤 𝐭𝐨 𝐬𝐭𝐚𝐫𝐭. "
+    "𝐅𝐨𝐫 𝐩𝐫𝐢𝐯𝐚𝐭𝐞 𝐜𝐡𝐚𝐧𝐧𝐞𝐥𝐬, 𝐮𝐬𝐞 /login. 𝐍𝐞𝐞𝐝 𝐚 𝐡𝐚𝐧𝐝? 𝐓𝐲𝐩𝐞 /help."
 )
 
 
@@ -55,6 +66,8 @@ async def ensure_indexes():
     await premium_users_collection.create_index("expireAt", expireAfterSeconds=0)
     await users_collection.create_index("user_id", unique=True)
     await premium_users_collection.create_index("user_id", unique=True)
+    await verify_tokens_collection.create_index("token", unique=True)
+    await verify_tokens_collection.create_index("created_at", expireAfterSeconds=3600)
 
 
 _PRIVATE_LINK_RE = re.compile(
@@ -390,3 +403,133 @@ async def get_premium_details(user_id):
     except Exception as e:
         logger.error(f"Error getting premium details for {user_id}: {e}")
         return None
+
+
+# ─── URL SHORTENER CONFIG & VERIFICATION TOKENS ─────────────────────────────────
+async def get_shortener_config() -> dict:
+    """Return effective shortener settings (MongoDB override merged over config env)."""
+    default_url = str(SHORTENER_URL or "").strip()
+    default_api = str(SHORTENER_API or "").strip()
+    try:
+        default_hours = float(VERIFY_EXPIRE_HOURS or 4.0)
+    except (TypeError, ValueError):
+        default_hours = 4.0
+    default_enabled = bool(SHORTENER_ENABLED) and bool(default_url and default_api)
+
+    doc = None
+    try:
+        doc = await settings_collection.find_one({"_id": "shortener"})
+    except Exception as e:
+        logger.error(f"Error reading shortener config: {e}")
+
+    enabled = bool(doc["enabled"]) if (doc and "enabled" in doc) else default_enabled
+    api_url = str((doc.get("api_url") if doc else None) or default_url).strip()
+    api_key = str((doc.get("api_key") if doc else None) or default_api).strip()
+    raw_hours = doc.get("expire_hours") if (doc and doc.get("expire_hours") is not None) else default_hours
+    try:
+        hours = float(raw_hours)
+    except (TypeError, ValueError):
+        hours = default_hours
+    if hours <= 0:
+        hours = 4.0
+
+    return {
+        "enabled": bool(enabled and api_url and api_key),
+        "raw_enabled": bool(enabled),
+        "api_url": api_url,
+        "api_key": api_key,
+        "expire_hours": hours,
+    }
+
+
+async def update_shortener_config(**fields) -> dict:
+    """Persist shortener settings override (enabled, expire_hours, api_url, api_key)."""
+    updates = {}
+    if "enabled" in fields and fields["enabled"] is not None:
+        updates["enabled"] = bool(fields["enabled"])
+    if "expire_hours" in fields and fields["expire_hours"] is not None:
+        updates["expire_hours"] = max(0.05, float(fields["expire_hours"]))
+    if "api_url" in fields and fields["api_url"]:
+        updates["api_url"] = str(fields["api_url"]).strip()
+    if "api_key" in fields and fields["api_key"]:
+        updates["api_key"] = str(fields["api_key"]).strip()
+    if updates:
+        updates["updated_at"] = utc_now()
+        await settings_collection.update_one({"_id": "shortener"}, {"$set": updates}, upsert=True)
+    return await get_shortener_config()
+
+
+async def create_verify_token(user_id: int) -> str:
+    """Create a single-use shortener verification token bound to user_id."""
+    uid = int(user_id)
+    now = utc_now()
+    token = secrets.token_urlsafe(12).replace("-", "x").replace("_", "y")[:16]
+    await verify_tokens_collection.delete_many({"user_id": uid, "used": {"$ne": True}})
+    await verify_tokens_collection.insert_one(
+        {
+            "token": token,
+            "user_id": uid,
+            "created_at": now,
+            "used": False,
+        }
+    )
+    return token
+
+
+async def consume_verify_token(user_id: int, token: str, hours: float | None = None) -> dict:
+    """Validate & consume a one-time verify token and grant N hours of access."""
+    uid = int(user_id)
+    clean_tok = str(token or "").strip()
+    if not clean_tok:
+        return {"ok": False, "reason": "invalid"}
+
+    doc = await verify_tokens_collection.find_one({"token": clean_tok})
+    if not doc:
+        return {"ok": False, "reason": "invalid"}
+    if int(doc.get("user_id") or 0) != uid:
+        return {"ok": False, "reason": "wrong_user"}
+    if doc.get("used"):
+        return {"ok": False, "reason": "already_used"}
+
+    now = utc_now()
+    created_at = doc.get("created_at")
+    if isinstance(created_at, datetime):
+        if created_at.tzinfo is not None:
+            created_at = created_at.astimezone(timezone.utc).replace(tzinfo=None)
+        if (now - created_at) > timedelta(minutes=60):
+            return {"ok": False, "reason": "expired_link"}
+
+    if hours is None:
+        cfg = await get_shortener_config()
+        hours = cfg["expire_hours"]
+    hours = max(0.05, float(hours))
+
+    await verify_tokens_collection.update_one(
+        {"_id": doc["_id"]},
+        {"$set": {"used": True, "used_at": now}},
+    )
+
+    new_exp = now + timedelta(hours=hours)
+    existing = await premium_users_collection.find_one({"user_id": uid})
+    if existing and existing.get("subscription_end"):
+        ex_end = existing["subscription_end"]
+        if ex_end.tzinfo is not None:
+            ex_end = ex_end.astimezone(timezone.utc).replace(tzinfo=None)
+        if ex_end > new_exp:
+            return {"ok": True, "expires_at": ex_end, "hours": hours}
+
+    await premium_users_collection.update_one(
+        {"user_id": uid},
+        {
+            "$set": {
+                "user_id": uid,
+                "subscription_start": now,
+                "subscription_end": new_exp,
+                "expireAt": new_exp,
+                "verified_via": "shortener",
+                "verify_hours": hours,
+            }
+        },
+        upsert=True,
+    )
+    return {"ok": True, "expires_at": new_exp, "hours": hours}

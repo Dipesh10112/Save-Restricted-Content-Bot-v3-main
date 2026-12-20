@@ -90,6 +90,7 @@ async def set_commands_cmd(_, message):
         BotCommand("stats", "📊 Get bot stats (Owner)"),
         BotCommand("set", "🛠️ Set bot command menu (Owner)"),
         BotCommand("genkeys", "🔐 Generate MASTER_KEY & IV_KEY (Owner)"),
+        BotCommand("shortener", "🔗 Configure URL shortener & expiry (Owner)"),
         BotCommand("settings", "⚙️ Personalize things"),
         BotCommand("plan", "🗓️ Check premium plans"),
         BotCommand("terms", "🥺 Terms and conditions"),
@@ -170,6 +171,8 @@ help_pages = [
         "> Configure the bot command menu in Telegram\n\n"
         "21. **/genkeys** *(Owner)*\n"
         "> Generate new MASTER_KEY & IV_KEY for Render/env setup\n\n"
+        "22. **/shortener** *(Owner)*\n"
+        "> Open URL shortener ON/OFF, site/API & access hours panel\n\n"
         "**__Powered by Team SPY__**"
     )
 ]

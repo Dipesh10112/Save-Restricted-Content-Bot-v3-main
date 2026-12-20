@@ -10,13 +10,24 @@ from urllib.parse import urlparse
 
 import aiohttp
 from pyrogram import filters
+from pyrogram.enums import ParseMode
 from pyrogram.types import InlineKeyboardButton as IK, InlineKeyboardMarkup as IKM
 from telethon import events
 
 from config import OWNER_ID, JOIN_LINK, ADMIN_CONTACT
+from plugins.shortener import require_verified_or_prompt
 from plugins.start import subscribe
 from shared_client import client as bot_client, app
-from utils.func import add_premium_user, is_private_chat, format_ist, START_CAPTION
+from utils.func import (
+    add_premium_user,
+    consume_verify_token,
+    format_ist,
+    get_shortener_config,
+    is_premium_user,
+    is_private_chat,
+    START_CAPTION,
+)
+from utils.shortener import build_verification_prompt, format_hours_label
 
 ANIME_SFW_CATEGORIES = ("neko", "waifu", "kitsune", "husbando")
 ANIME_API_HEADERS = {"User-Agent": "SaveRestrictedContentBot/3.0"}
@@ -175,6 +186,50 @@ async def start_handler(client, message):
     if link_row:
         rows.append(link_row)
     kb = IKM(rows)
+
+    uid = message.from_user.id
+    parts = (message.text or "").split(maxsplit=1)
+    payload = parts[1].strip() if len(parts) == 2 else ""
+
+    if payload.startswith("verify_"):
+        v_token = payload[len("verify_"):].strip()
+        v_res = await consume_verify_token(uid, v_token)
+        if v_res.get("ok"):
+            hrs_lbl = format_hours_label(v_res.get("hours", 4.0))
+            exp_lbl = format_ist(v_res.get("expires_at"))
+            await message.reply_text(
+                f"✅ **Verification Successful!**\n\n"
+                f"⏳ **Access Granted For:** `{hrs_lbl}`\n"
+                f"🕒 **Valid Till:** `{exp_lbl} IST`\n\n"
+                f"{START_CAPTION}",
+                reply_markup=kb,
+            )
+            return
+
+        reason_map = {
+            "already_used": "⚠️ <b>Yeh verification link pehle hi use ho chuka hai!</b> Naya link open karein:",
+            "wrong_user": "🚫 <b>Yeh verification link kisi aur user ke liye generate hua tha!</b> Apna link open karein:",
+            "expired_link": "⌛ <b>Verification link expire ho gaya tha!</b> Naya link open karein:",
+            "invalid": "❌ <b>Invalid verification token!</b> Niche diye link se verify karein:",
+        }
+        notice = reason_map.get(v_res.get("reason"), reason_map["invalid"])
+        if not await is_premium_user(uid):
+            uname = message.from_user.first_name or "User"
+            prompt_text, prompt_kb = await build_verification_prompt(
+                client, uid, user_name=uname, extra_notice=notice
+            )
+            await message.reply_text(
+                prompt_text,
+                reply_markup=prompt_kb,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+            )
+            return
+
+    cfg = await get_shortener_config()
+    if cfg.get("enabled") and not await is_premium_user(uid):
+        await require_verified_or_prompt(client, message)
+        return
 
     # Fast path: once we have a pool of cached Telegram file_ids, serve immediately (~0.1s)
     if len(_anime_file_id_cache) >= 10:
