@@ -27,8 +27,6 @@ premium_users_collection = db["premium_users"]
 statistics_collection = db["statistics"]
 codedb = db["redeem_code"]
 
-START_BANNER_CHANNEL = "save_restricted_content_bots"
-START_BANNER_MSG_ID = 796
 START_CAPTION = (
     "Hi 👋 Welcome, Wanna intro...?\n\n"
     "✳️ I can save posts from channels or groups where forwarding is off. "

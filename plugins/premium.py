@@ -2,7 +2,9 @@
 # Licensed under the GNU General Public License v3.0.  
 # See LICENSE file in the repository root for full license text.
 
-import asyncio
+import io
+import random
+import aiohttp
 from shared_client import client as bot_client, app
 from telethon import events
 from config import OWNER_ID, JOIN_LINK, ADMIN_CONTACT
@@ -10,10 +12,39 @@ from utils.func import (
     add_premium_user,
     is_private_chat,
     format_ist,
-    START_BANNER_CHANNEL,
-    START_BANNER_MSG_ID,
     START_CAPTION,
 )
+
+ANIME_SFW_CATEGORIES = ("neko", "waifu", "kitsune", "husbando")
+ANIME_API_HEADERS = {"User-Agent": "SaveRestrictedContentBot/3.0"}
+
+
+async def _fetch_random_sfw_anime_photo():
+    category = random.choice(ANIME_SFW_CATEGORIES)
+    api_url = f"https://nekos.best/api/v2/{category}"
+    timeout = aiohttp.ClientTimeout(total=8)
+    async with aiohttp.ClientSession(timeout=timeout, headers=ANIME_API_HEADERS) as session:
+        async with session.get(api_url) as resp:
+            if resp.status != 200:
+                return None
+            data = await resp.json()
+            results = data.get("results") or []
+            if not results or not results[0].get("url"):
+                return None
+            image_url = results[0]["url"]
+
+        async with session.get(image_url) as img_resp:
+            if img_resp.status != 200:
+                return None
+            img_bytes = await img_resp.read()
+            if not img_bytes:
+                return None
+            ext = image_url.rsplit(".", 1)[-1].lower()
+            if ext not in ("png", "jpg", "jpeg", "webp"):
+                ext = "png"
+            buf = io.BytesIO(img_bytes)
+            buf.name = f"anime.{ext}"
+            return buf
 from pyrogram import filters
 from pyrogram.types import InlineKeyboardButton as IK, InlineKeyboardMarkup as IKM
 from plugins.start import subscribe
@@ -108,18 +139,15 @@ async def start_handler(client, message):
     kb = IKM(rows)
 
     try:
-        banner_msg = await asyncio.wait_for(
-            app.get_messages(START_BANNER_CHANNEL, START_BANNER_MSG_ID),
-            timeout=5,
-        )
-        if banner_msg and getattr(banner_msg, "photo", None):
+        photo = await _fetch_random_sfw_anime_photo()
+        if photo is not None:
             await message.reply_photo(
-                banner_msg.photo.file_id,
+                photo,
                 caption=START_CAPTION,
                 reply_markup=kb,
             )
             return
     except Exception as e:
-        print(f"Could not fetch start banner photo: {e}", flush=True)
+        print(f"Could not fetch random SFW anime photo: {e}", flush=True)
 
     await message.reply_text(START_CAPTION, reply_markup=kb)
