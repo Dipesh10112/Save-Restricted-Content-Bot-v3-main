@@ -9,7 +9,7 @@ import aiohttp
 from pyrogram.types import InlineKeyboardButton as KB, InlineKeyboardMarkup as KM
 from telethon import Button
 
-from config import ADMIN_CONTACT, TUTORIAL_VIDEO
+from config import ADMIN_CONTACT, JOIN_LINK, TUTORIAL_VIDEO
 from utils.func import create_verify_token, get_shortener_config
 
 _BOT_USERNAME_CACHE: str = ""
@@ -115,8 +115,13 @@ async def _build_prompt_parts(
     rows: list[list[tuple[str, str]]] = []
 
     if not cfg.get("enabled"):
+        link_row = []
+        if _is_valid_url(JOIN_LINK):
+            link_row.append(("📢 Join Channel", JOIN_LINK))
         if _is_valid_url(ADMIN_CONTACT):
-            rows.append([("💬 Contact Admin", ADMIN_CONTACT)])
+            link_row.append(("💬 Contact Admin", ADMIN_CONTACT))
+        if link_row:
+            rows.append(link_row)
         denied_text = (
             f"🚫 <b>Access Denied!</b>\n\n"
             f"Hello <b>{safe_name}</b> (<code>{uid}</code>),\n"
@@ -136,8 +141,13 @@ async def _build_prompt_parts(
         rows.append([(f"🔗 Verify Now ({hours_lbl} Access)", short_link)])
         if _is_valid_url(TUTORIAL_VIDEO):
             rows.append([("📺 How to Verify", TUTORIAL_VIDEO)])
+        link_row = []
+        if _is_valid_url(JOIN_LINK):
+            link_row.append(("📢 Join Channel", JOIN_LINK))
         if _is_valid_url(ADMIN_CONTACT):
-            rows.append([("💬 Contact Admin", ADMIN_CONTACT)])
+            link_row.append(("💬 Contact Admin", ADMIN_CONTACT))
+        if link_row:
+            rows.append(link_row)
         text = (
             f"{notice_block}"
             f"🔐 <b>Verification Required!</b>\n\n"
@@ -150,8 +160,13 @@ async def _build_prompt_parts(
 
     if bot_username:
         rows.append([("🔄 Retry /start", f"https://t.me/{bot_username}")])
+    link_row = []
+    if _is_valid_url(JOIN_LINK):
+        link_row.append(("📢 Join Channel", JOIN_LINK))
     if _is_valid_url(ADMIN_CONTACT):
-        rows.append([("💬 Contact Admin", ADMIN_CONTACT)])
+        link_row.append(("💬 Contact Admin", ADMIN_CONTACT))
+    if link_row:
+        rows.append(link_row)
     err_text = (
         f"{notice_block}"
         f"⚠️ <b>Verification Link Generate Nahi Ho Saka!</b>\n\n"

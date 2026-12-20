@@ -8,7 +8,7 @@ from pyrogram import filters
 from pyrogram.enums import ChatMemberStatus
 from pyrogram.errors import UserNotParticipant
 from pyrogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
-from config import OWNER_ID, FORCE_SUB, ADMIN_CONTACT, PREMIUM_LIMIT
+from config import OWNER_ID, FORCE_SUB, ADMIN_CONTACT, JOIN_LINK, PREMIUM_LIMIT
 
 
 def _is_valid_url(url: str) -> bool:
@@ -17,8 +17,13 @@ def _is_valid_url(url: str) -> bool:
 
 def _contact_buttons(primary_label: str, primary_callback: str):
     rows = [[InlineKeyboardButton(primary_label, callback_data=primary_callback)]]
+    link_row = []
+    if _is_valid_url(JOIN_LINK):
+        link_row.append(InlineKeyboardButton("📢 Join Channel", url=JOIN_LINK))
     if _is_valid_url(ADMIN_CONTACT):
-        rows.append([InlineKeyboardButton("💬 Contact Now", url=ADMIN_CONTACT)])
+        link_row.append(InlineKeyboardButton("💬 Contact Admin", url=ADMIN_CONTACT))
+    if link_row:
+        rows.append(link_row)
     return InlineKeyboardMarkup(rows)
 
 
@@ -179,12 +184,17 @@ help_pages = [
 
 
 def _help_keyboard(page_number: int) -> InlineKeyboardMarkup:
-    buttons = []
+    rows = []
+    nav = []
     if page_number > 0:
-        buttons.append(InlineKeyboardButton("◀️ Previous", callback_data=f"help_prev_{page_number}"))
+        nav.append(InlineKeyboardButton("◀️ Previous", callback_data=f"help_prev_{page_number}"))
     if page_number < len(help_pages) - 1:
-        buttons.append(InlineKeyboardButton("Next ▶️", callback_data=f"help_next_{page_number}"))
-    return InlineKeyboardMarkup([buttons])
+        nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"help_next_{page_number}"))
+    if nav:
+        rows.append(nav)
+    if _is_valid_url(JOIN_LINK):
+        rows.append([InlineKeyboardButton("📢 Join Channel", url=JOIN_LINK)])
+    return InlineKeyboardMarkup(rows)
 
 
 async def send_or_edit_help_page(_, message, page_number, edit=False):
