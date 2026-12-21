@@ -12,6 +12,11 @@ def welcome():
     # Render the welcome page with animated "Team SPY" text
     return render_template("welcome.html")
 
+
+@app.route("/health")
+def health():
+    return "OK", 200
+
 if __name__ == "__main__":
     # Default to port 5000 if PORT is not set in the environment
     port = int(os.environ.get("PORT", 5000))

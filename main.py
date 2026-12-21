@@ -8,6 +8,7 @@ import os
 import sys
 import traceback
 from pathlib import Path
+import aiohttp
 
 # Create and bind one event loop BEFORE importing Pyrogram, Telethon, or Motor
 # so every client/DB object stays attached to the exact same loop.
@@ -46,17 +47,48 @@ async def run_plugin_hooks(loaded):
             await run_fn()
 
 
+async def _keep_alive_loop(stop_event: asyncio.Event):
+    base_url = (os.getenv("KEEP_ALIVE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+    if not base_url:
+        return
+    ping_url = f"{base_url}/health"
+    interval = 600  # 10 minutes
+    print(f"Keep-alive ping enabled for: {ping_url}", flush=True)
+    timeout = aiohttp.ClientTimeout(total=10)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        while not stop_event.is_set():
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval)
+                break
+            except asyncio.TimeoutError:
+                pass
+            try:
+                async with session.get(ping_url) as resp:
+                    print(f"Keep-alive ping -> {resp.status}", flush=True)
+            except Exception as e:
+                print(f"Keep-alive ping failed: {e}", flush=True)
+
+
 async def main():
     stop_event = asyncio.Event()
+    keep_alive_task = None
     try:
         # Register all decorators BEFORE starting clients so no handlers/updates are missed.
         loaded = await load_plugins()
         await start_client()
         await ensure_indexes()
         await run_plugin_hooks(loaded)
+        keep_alive_task = asyncio.create_task(_keep_alive_loop(stop_event))
         print("Bot is running...", flush=True)
         await stop_event.wait()
     finally:
+        stop_event.set()
+        if keep_alive_task is not None:
+            keep_alive_task.cancel()
+            try:
+                await keep_alive_task
+            except (asyncio.CancelledError, Exception):
+                pass
         await stop_clients()
 
 
