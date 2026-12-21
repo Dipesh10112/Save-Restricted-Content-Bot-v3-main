@@ -208,7 +208,7 @@ async def get_uclient(uid):
                 f'{uid}_client',
                 api_id=API_ID,
                 api_hash=API_HASH,
-                device_model="v3saver",
+                device_model="TEAM LEO",
                 session_string=ss,
             )
             await gg.start()
