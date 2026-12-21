@@ -24,7 +24,7 @@ logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
     level=logging.INFO,
 )
-logger = logging.getLogger('teamspy')
+logger = logging.getLogger('leo_extractor')
 
 
 @bot_client.on(events.NewMessage(pattern=r'^/stats(?:@\w+)?$'))

@@ -20,6 +20,9 @@ from utils.encrypt import dcs
 
 
 Z, P, UB, UC, emp = {}, {}, {}, {}, {}
+UB_FAST: Dict[int, bool] = {}
+UC_FAST: Dict[int, bool] = {}
+P_LAST_EDIT: Dict[int, float] = {}
 
 ACTIVE_USERS: Dict[str, Any] = {}
 ACTIVE_USERS_FILE = "active_users.json"
@@ -98,7 +101,7 @@ async def upd_dlg(c):
         return False
 
 
-async def get_msg(c, u, i, d, lt):
+async def get_msg(c, u, i, d, lt, fast_mode: bool = False):
     try:
         if lt == 'public':
             try:
@@ -137,8 +140,9 @@ async def get_msg(c, u, i, d, lt):
             if not u:
                 return None
             try:
-                async for _ in u.get_dialogs(limit=50):
-                    pass
+                if not fast_mode:
+                    async for _ in u.get_dialogs(limit=50):
+                        pass
 
                 if str(i).startswith('-100'):
                     chat_id_100 = i
@@ -176,44 +180,69 @@ async def get_msg(c, u, i, d, lt):
         return None
 
 
-async def get_ubot(uid):
+async def get_ubot(uid, fast_mode: bool = False):
     bt = await get_user_data_key(uid, "bot_token", None)
     if not bt:
         return None
     if uid in UB:
-        return UB.get(uid)
+        if UB_FAST.get(uid) == fast_mode:
+            return UB.get(uid)
+        old_bot = UB.pop(uid, None)
+        UB_FAST.pop(uid, None)
+        if old_bot is not None:
+            try:
+                await old_bot.stop()
+            except Exception:
+                pass
     try:
-        bot = Client(f"user_{uid}", bot_token=bt, api_id=API_ID, api_hash=API_HASH)
+        kwargs = {"bot_token": bt, "api_id": API_ID, "api_hash": API_HASH}
+        if fast_mode:
+            kwargs["workers"] = 8
+            kwargs["max_concurrent_transmissions"] = 4
+        bot = Client(f"user_{uid}", **kwargs)
         await bot.start()
         UB[uid] = bot
+        UB_FAST[uid] = fast_mode
         return bot
     except Exception as e:
         print(f"Error starting bot for user {uid}: {e}")
         return None
 
 
-async def get_uclient(uid):
+async def get_uclient(uid, fast_mode: bool = False):
     ud = await get_user_data(uid)
     ubot = UB.get(uid)
     cl = UC.get(uid)
     if cl:
-        return cl
+        if UC_FAST.get(uid) == fast_mode:
+            return cl
+        old_cl = UC.pop(uid, None)
+        UC_FAST.pop(uid, None)
+        if old_cl is not None:
+            try:
+                await old_cl.stop()
+            except Exception:
+                pass
     if not ud:
         return ubot if ubot else None
     xxx = ud.get('session_string')
     if xxx:
         try:
             ss = dcs(xxx)
-            gg = Client(
-                f'{uid}_client',
-                api_id=API_ID,
-                api_hash=API_HASH,
-                device_model="TEAM LEO",
-                session_string=ss,
-            )
+            kwargs = {
+                "api_id": API_ID,
+                "api_hash": API_HASH,
+                "device_model": "TEAM LEO",
+                "session_string": ss,
+            }
+            if fast_mode:
+                kwargs["workers"] = 8
+                kwargs["max_concurrent_transmissions"] = 4
+            gg = Client(f'{uid}_client', **kwargs)
             await gg.start()
             await upd_dlg(gg)
             UC[uid] = gg
+            UC_FAST[uid] = fast_mode
             return gg
         except Exception as e:
             print(f'User client error: {e}')
@@ -221,39 +250,54 @@ async def get_uclient(uid):
     return ubot if ubot else None
 
 
-async def prog(c, t, C, h, m, st):
+async def prog(c, t, C, h, m, st, action="Processing", fast_mode=False):
     global P
     if not t or t <= 0:
         return
     p = (c / t) * 100
-    interval = 10 if t >= 100 * 1024 * 1024 else 20 if t >= 50 * 1024 * 1024 else 30 if t >= 10 * 1024 * 1024 else 50
-    step = int(p // interval) * interval
-    if m not in P or P[m] != step or p >= 100:
-        P[m] = step
+    now = time.time()
+    should_edit = False
+    if fast_mode:
+        last_edit = P_LAST_EDIT.get(m, 0.0)
+        if (now - last_edit) >= 3.5 or p >= 100:
+            should_edit = True
+            P_LAST_EDIT[m] = now
+    else:
+        interval = 10 if t >= 100 * 1024 * 1024 else 20 if t >= 50 * 1024 * 1024 else 30 if t >= 10 * 1024 * 1024 else 50
+        step = int(p // interval) * interval
+        if m not in P or P[m] != step or p >= 100:
+            P[m] = step
+            should_edit = True
+
+    if should_edit:
         c_mb = c / (1024 * 1024)
         t_mb = t / (1024 * 1024)
         filled = max(0, min(10, int(p / 10)))
-        bar = '🟢' * filled + '🔴' * (10 - filled)
-        elapsed = max(time.time() - st, 0.001)
+        bar = '▰' * filled + '▱' * (10 - filled)
+        elapsed = max(now - st, 0.001)
         speed = c / elapsed / (1024 * 1024)
         remaining_bytes = max(0, t - c)
         eta_sec = remaining_bytes / (speed * 1024 * 1024) if speed > 0 else 0
         eta = time.strftime('%M:%S', time.gmtime(eta_sec))
+        badge = " • Turbo" if fast_mode else ""
         try:
             await C.edit_message_text(
                 h,
                 m,
-                f"__**Pyro Handler...**__\n\n{bar}\n\n"
-                f"⚡**__Completed__**: {c_mb:.2f} MB / {t_mb:.2f} MB\n"
-                f"📊 **__Done__**: {p:.2f}%\n"
-                f"🚀 **__Speed__**: {speed:.2f} MB/s\n"
-                f"⏳ **__ETA__**: {eta}\n\n"
-                f"**__Powered by Team SPY__**"
+                f"⚡ **LEO EXTRACTOR**{badge}\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"{action}\n"
+                f"`{bar}` **{p:.1f}%**\n\n"
+                f"📦 **Size:** `{c_mb:.2f} MB / {t_mb:.2f} MB`\n"
+                f"🚀 **Speed:** `{speed:.2f} MB/s`\n"
+                f"⏱ **ETA:** `{eta}`\n"
+                f"━━━━━━━━━━━━━━━━━━"
             )
         except Exception:
             pass
         if p >= 100:
             P.pop(m, None)
+            P_LAST_EDIT.pop(m, None)
 
 
 async def send_direct(c, m, tcid, ft=None, rtmid=None):
@@ -309,7 +353,7 @@ def _build_download_name(m) -> str:
     return f"file_{ts}"
 
 
-async def process_msg(c, u, m, d, lt, uid, i):
+async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False):
     d = int(d)
     f = None
     temp_thumb = None
@@ -344,21 +388,27 @@ async def process_msg(c, u, m, d, lt, uid, i):
                 return 'Sent.'
 
             st = time.time()
-            p = await c.send_message(d, 'Downloading...')
+            p = await c.send_message(d, '⬇️ Preparing download...')
 
             c_name = _build_download_name(m)
-            f = await u.download_media(m, file_name=c_name, progress=prog, progress_args=(c, d, p.id, st))
+            f = await u.download_media(
+                m,
+                file_name=c_name,
+                progress=prog,
+                progress_args=(c, d, p.id, st, "⬇️ **Downloading...**", fast_mode),
+            )
 
             if not f:
-                await c.edit_message_text(d, p.id, 'Failed.')
+                await c.edit_message_text(d, p.id, '❌ Failed.')
                 return 'Failed.'
 
-            await c.edit_message_text(d, p.id, 'Renaming...')
             if (
                 (m.video and m.video.file_name) or
                 (m.audio and m.audio.file_name) or
                 (m.document and m.document.file_name)
             ):
+                if not fast_mode:
+                    await c.edit_message_text(d, p.id, 'Renaming...')
                 f = await rename_file(f, d, p)
 
             fsize_gb = os.path.getsize(f) / (1024 * 1024 * 1024)
@@ -369,8 +419,9 @@ async def process_msg(c, u, m, d, lt, uid, i):
                 await c.edit_message_text(d, p.id, 'File is larger than 2GB (not supported).')
                 return 'Failed.'
 
-            await c.edit_message_text(d, p.id, 'Uploading...')
+            await c.edit_message_text(d, p.id, '⬆️ Preparing upload...')
             st = time.time()
+            up_args = (c, d, p.id, st, "⬆️ **Uploading...**", fast_mode)
 
             try:
                 if m.video or (m.document and file_ext in VIDEO_EXTENSIONS):
@@ -382,35 +433,35 @@ async def process_msg(c, u, m, d, lt, uid, i):
                     await c.send_video(
                         tcid, video=f, caption=ft,
                         thumb=vid_thumb, width=w, height=h, duration=dur,
-                        progress=prog, progress_args=(c, d, p.id, st),
+                        progress=prog, progress_args=up_args,
                         reply_to_message_id=rtmid
                     )
                 elif m.video_note:
                     await c.send_video_note(
                         tcid, video_note=f, progress=prog,
-                        progress_args=(c, d, p.id, st), reply_to_message_id=rtmid
+                        progress_args=up_args, reply_to_message_id=rtmid
                     )
                 elif m.voice:
                     await c.send_voice(
                         tcid, f, caption=ft, progress=prog,
-                        progress_args=(c, d, p.id, st), reply_to_message_id=rtmid
+                        progress_args=up_args, reply_to_message_id=rtmid
                     )
                 elif m.audio or (m.document and file_ext in AUDIO_EXTENSIONS):
                     await c.send_audio(
                         tcid, audio=f, caption=ft, thumb=th,
-                        progress=prog, progress_args=(c, d, p.id, st),
+                        progress=prog, progress_args=up_args,
                         reply_to_message_id=rtmid
                     )
                 elif m.photo:
                     await c.send_photo(
                         tcid, photo=f, caption=ft,
-                        progress=prog, progress_args=(c, d, p.id, st),
+                        progress=prog, progress_args=up_args,
                         reply_to_message_id=rtmid
                     )
                 else:
                     await c.send_document(
                         tcid, document=f, caption=ft, thumb=th,
-                        progress=prog, progress_args=(c, d, p.id, st),
+                        progress=prog, progress_args=up_args,
                         reply_to_message_id=rtmid
                     )
             except Exception as e:
@@ -525,7 +576,9 @@ async def text_handler(c, m):
     if uid not in Z:
         return
     s = Z[uid].get('step')
-    x = await get_ubot(uid)
+    tier = await get_user_access_tier(uid)
+    fast_mode = tier in ("owner", "premium")
+    x = await get_ubot(uid, fast_mode=fast_mode)
     if not x:
         await m.reply_text("Add your bot with `/setbot token` first.")
         Z.pop(uid, None)
@@ -556,7 +609,7 @@ async def text_handler(c, m):
             Z.pop(uid, None)
             return
 
-        uc = await get_uclient(uid)
+        uc = await get_uclient(uid, fast_mode=fast_mode)
         if not uc:
             await pt.edit('Cannot proceed without user client. Use /login first.')
             Z.pop(uid, None)
@@ -568,9 +621,9 @@ async def text_handler(c, m):
             return
 
         try:
-            msg = await get_msg(ubot, uc, i, d, lt)
+            msg = await get_msg(ubot, uc, i, d, lt, fast_mode=fast_mode)
             if msg:
-                res = await process_msg(ubot, uc, msg, m.chat.id, lt, uid, i)
+                res = await process_msg(ubot, uc, msg, m.chat.id, lt, uid, i, fast_mode=fast_mode)
                 await pt.edit(f'1/1: {res}')
             else:
                 await pt.edit('Message not found.')
@@ -590,14 +643,13 @@ async def text_handler(c, m):
             return
 
         settings = await get_bot_settings()
-        tier = await get_user_access_tier(uid)
         maxlimit = (
             settings.get("premium_limit", 500)
-            if tier in ("owner", "premium")
+            if fast_mode
             else settings.get("freemium_limit", 0)
         )
         if count > maxlimit:
-            tier_label = "Premium" if tier in ("owner", "premium") else "Freemium"
+            tier_label = "Premium" if fast_mode else "Freemium"
             await m.reply_text(f'Maximum {tier_label} limit is {maxlimit}.')
             return
 
@@ -605,9 +657,11 @@ async def text_handler(c, m):
         i, start_id, n, lt = Z[uid]['cid'], Z[uid]['sid'], Z[uid]['num'], Z[uid]['lt']
         success = 0
         cancelled = False
+        batch_delay = 1.5 if fast_mode else 10
+        mode_badge = "⚡ Turbo" if fast_mode else "Freemium"
 
-        pt = await m.reply_text('Processing batch...')
-        uc = await get_uclient(uid)
+        pt = await m.reply_text(f'⚡ **LEO EXTRACTOR** ({mode_badge})\nStarting batch of `{n}` messages...')
+        uc = await get_uclient(uid, fast_mode=fast_mode)
         ubot = UB.get(uid)
 
         if not uc or not ubot:
@@ -632,20 +686,28 @@ async def text_handler(c, m):
             for j in range(n):
                 if should_cancel(uid):
                     cancelled = True
-                    await pt.edit(f'Cancelled at {j}/{n}. Success: {success}')
+                    await pt.edit(
+                        f'🛑 **Batch Cancelled** ({mode_badge})\n'
+                        f'Progress: `{j}/{n}`  •  ✅ Success: `{success}`'
+                    )
                     break
 
                 await update_batch_progress(uid, j + 1, success)
                 try:
-                    await pt.edit(f'Processing {j + 1}/{n}... (Success: {success})')
+                    await pt.edit(
+                        f'⚡ **LEO EXTRACTOR** ({mode_badge})\n'
+                        f'━━━━━━━━━━━━━━━━━━\n'
+                        f'📦 **Batch:** `{j + 1}/{n}`  •  ✅ **Saved:** `{success}`\n'
+                        f'━━━━━━━━━━━━━━━━━━'
+                    )
                 except Exception:
                     pass
 
                 mid = int(start_id) + j
                 try:
-                    msg = await get_msg(ubot, uc, i, mid, lt)
+                    msg = await get_msg(ubot, uc, i, mid, lt, fast_mode=fast_mode)
                     if msg:
-                        res = await process_msg(ubot, uc, msg, m.chat.id, lt, uid, i)
+                        res = await process_msg(ubot, uc, msg, m.chat.id, lt, uid, i, fast_mode=fast_mode)
                         if 'Done' in res or 'Copied' in res or 'Sent' in res:
                             success += 1
                 except Exception as e:
@@ -655,10 +717,14 @@ async def text_handler(c, m):
                         pass
 
                 if j + 1 < n:
-                    await asyncio.sleep(10)
+                    await asyncio.sleep(batch_delay)
 
             if not cancelled:
-                await m.reply_text(f'Batch Completed ✅ Success: {success}/{n}')
+                await m.reply_text(
+                    f'✅ **Batch Completed!** ({mode_badge})\n'
+                    f'📊 **Saved:** `{success}/{n}`\n'
+                    f'⚡ **LEO EXTRACTOR**'
+                )
         finally:
             await remove_active_batch(uid)
             Z.pop(uid, None)

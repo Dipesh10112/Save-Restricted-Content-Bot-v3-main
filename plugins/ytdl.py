@@ -83,7 +83,7 @@ def get_random_string(length=7):
 async def process_audio(client, event, url):
     thumbnail_path = None
 
-    random_filename = f"@team_spy_pro_{event.sender_id}_{get_random_string(5)}"
+    random_filename = f"leo_extractor_{event.sender_id}_{get_random_string(5)}"
     download_path = f"{random_filename}.mp3"
 
     ydl_opts = {
@@ -119,8 +119,8 @@ async def process_audio(client, event, url):
                 except Exception:
                     pass
                 audio_file.tags["TIT2"] = TIT2(encoding=3, text=title)
-                audio_file.tags["TPE1"] = TPE1(encoding=3, text="Team SPY")
-                audio_file.tags["COMM"] = COMM(encoding=3, lang="eng", desc="Comment", text="Processed by Team SPY")
+                audio_file.tags["TPE1"] = TPE1(encoding=3, text="LEO EXTRACTOR")
+                audio_file.tags["COMM"] = COMM(encoding=3, lang="eng", desc="Comment", text="Processed by LEO EXTRACTOR")
                 if thumb_bytes:
                     audio_file.tags["APIC"] = APIC(
                         encoding=3, mime='image/jpeg', type=3, desc='Cover', data=thumb_bytes
@@ -139,7 +139,7 @@ async def process_audio(client, event, url):
                 name=None,
                 progress_bar_function=lambda done, total: progress_callback(done, total, chat_id)
             )
-            await client.send_file(chat_id, uploaded, caption=f"**{title}**\n\n**__Powered by Team SPY__**")
+            await client.send_file(chat_id, uploaded, caption=f"**{title}**\n\n⚡ **LEO EXTRACTOR**")
             if prog:
                 await prog.delete()
         else:
@@ -262,8 +262,7 @@ def progress_callback(done, total, user_id):
     user_data = user_progress[user_id]
     percent = (done / total) * 100
     completed_blocks = max(0, min(10, int(percent // 10)))
-    remaining_blocks = 10 - completed_blocks
-    progress_bar_str = "♦" * completed_blocks + "◇" * remaining_blocks
+    progress_bar_str = "▰" * completed_blocks + "▱" * (10 - completed_blocks)
 
     done_mb = done / (1024 * 1024)
     total_mb = total / (1024 * 1024)
@@ -272,25 +271,23 @@ def progress_callback(done, total, user_id):
     elapsed_time = now - user_data['previous_time']
 
     speed_bps = 0
-    speed_mbps = 0
+    speed_mbs = 0
     if elapsed_time > 0:
         speed_bps = delta_done / elapsed_time
-        speed_mbps = (speed_bps * 8) / (1024 * 1024)
+        speed_mbs = speed_bps / (1024 * 1024)
 
     remaining_time = (max(0, total - done) / speed_bps) if speed_bps > 0 else 0
-    remaining_time_min = remaining_time / 60
+    eta_str = time.strftime('%M:%S', time.gmtime(remaining_time))
 
     final = (
-        f"╭──────────────────╮\n"
-        f"│        **__Uploading...__**       \n"
-        f"├──────────\n"
-        f"│ {progress_bar_str}\n\n"
-        f"│ **__Progress:__** {percent:.2f}%\n"
-        f"│ **__Done:__** {done_mb:.2f} MB / {total_mb:.2f} MB\n"
-        f"│ **__Speed:__** {speed_mbps:.2f} Mbps\n"
-        f"│ **__Time Remaining:__** {remaining_time_min:.2f} min\n"
-        f"╰──────────────────╯\n\n"
-        f"**__Powered by Team SPY__**"
+        f"⚡ **LEO EXTRACTOR**\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"⬆️ **Uploading...**\n"
+        f"`{progress_bar_str}` **{percent:.1f}%**\n\n"
+        f"📦 **Size:** `{done_mb:.2f} MB / {total_mb:.2f} MB`\n"
+        f"🚀 **Speed:** `{speed_mbs:.2f} MB/s`\n"
+        f"⏱ **ETA:** `{eta_str}`\n"
+        f"━━━━━━━━━━━━━━━━━━"
     )
 
     if done >= total:
@@ -332,7 +329,7 @@ async def process_video(client, event, url, check_duration_and_size=False):
             await event.reply("**__File not found after download. Something went wrong!__**")
             return
 
-        title = info_dict.get('title', 'Powered by Team SPY')
+        title = info_dict.get('title', 'LEO EXTRACTOR')
         k = await get_video_metadata(download_path)
         metadata['width'] = info_dict.get('width') or k['width']
         metadata['height'] = info_dict.get('height') or k['height']
@@ -431,7 +428,7 @@ async def split_and_upload_file(app, sender, file_path, caption):
                     sender, document=part_file, caption=part_caption,
                     progress=progress_bar,
                     progress_args=(
-                        "╭─────────────────────╮\n│      **__Pyro Uploader__**\n├─────────────────────",
+                        "⬆️ **Uploading Part...**",
                         edit,
                         time.time()
                     )
@@ -449,12 +446,10 @@ async def split_and_upload_file(app, sender, file_path, caption):
 
 
 PROGRESS_BAR = """
-│ **__Completed:__** {1}/{2}
-│ **__Bytes:__** {0}%
-│ **__Speed:__** {3}/s
-│ **__ETA:__** {4}
-╰─────────────────────╯
-"""
+📦 **Size:** `{1} / {2}`
+🚀 **Speed:** `{3}/s`
+⏱ **ETA:** `{4}`
+━━━━━━━━━━━━━━━━━━"""
 
 
 async def get_seconds(time_string: str) -> int:
@@ -493,9 +488,9 @@ async def progress_bar(current: int, total: int, ud_type: str, message, start: f
         eta_str = TimeFormatter(time_to_completion)
 
         filled = max(0, min(10, math.floor(percentage / 10)))
-        progress = "♦" * filled + "◇" * (10 - filled)
+        progress = "▰" * filled + "▱" * (10 - filled)
 
-        progress_text = progress + PROGRESS_BAR.format(
+        progress_text = f"`{progress}` **{percentage:.1f}%**\n" + PROGRESS_BAR.format(
             round(percentage, 2),
             humanbytes(current),
             humanbytes(total),
@@ -503,7 +498,14 @@ async def progress_bar(current: int, total: int, ud_type: str, message, start: f
             eta_str if eta_str else "0s"
         )
         try:
-            await message.edit(text=f"{ud_type}\n│ {progress_text}")
+            await message.edit(
+                text=(
+                    f"⚡ **LEO EXTRACTOR**\n"
+                    f"━━━━━━━━━━━━━━━━━━\n"
+                    f"{ud_type}\n"
+                    f"{progress_text}"
+                )
+            )
         except Exception:
             pass
         if current >= total:

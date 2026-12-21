@@ -160,7 +160,7 @@ help_pages = [
         "> Generate new MASTER_KEY & IV_KEY for Render/env setup\n\n"
         "23. **/set** *(Owner)*\n"
         "> Configure the bot command menu in Telegram\n\n"
-        "**__Powered by Team SPY__**"
+        "⚡ **LEO EXTRACTOR**"
     )
 ]
 
