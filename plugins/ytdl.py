@@ -26,8 +26,9 @@ from concurrent.futures import ThreadPoolExecutor
 from shared_client import client, app
 from telethon import events
 from telethon.tl.types import DocumentAttributeVideo
-from utils.func import get_shortener_config, get_video_metadata, has_bot_access, screenshot
+from utils.func import get_bot_settings, get_shortener_config, get_user_access_tier, get_video_metadata, screenshot
 from utils.shortener import build_telethon_verification_prompt
+from utils.ui import send_styled_message
 from devgagantools import fast_upload
 from mutagen.id3 import ID3, TIT2, TPE1, COMM, APIC
 from mutagen.mp3 import MP3
@@ -94,13 +95,13 @@ async def process_audio(client, event, url):
         'noplaylist': True,
     }
     prog = None
-    progress_message = await event.reply("**__Starting audio extraction...__**")
+    progress_message = await event.reply("🎵 __Tumhare liye sweet sa audio nikaal rahi hoon, jaan~__ 💋")
 
     try:
         info_dict = await extract_audio_async(ydl_opts, url)
         title = info_dict.get('title', 'Extracted Audio')
 
-        await progress_message.edit("**__Editing metadata...__**")
+        await progress_message.edit("✨ __Pyaar se metadata saja rahi hoon, cutie~__")
 
         if os.path.exists(download_path):
             thumbnail_url = info_dict.get('thumbnail')
@@ -132,22 +133,26 @@ async def process_audio(client, event, url):
         chat_id = event.chat_id
         if os.path.exists(download_path):
             await progress_message.delete()
-            prog = await client.send_message(chat_id, "**__Starting Upload...__**")
+            prog = await client.send_message(chat_id, "💋 __Bas ab tumhe bhej rahi hoon, baby~__")
             uploaded = await fast_upload(
                 client, download_path,
                 reply=prog,
                 name=None,
                 progress_bar_function=lambda done, total: progress_callback(done, total, chat_id)
             )
-            await client.send_file(chat_id, uploaded, caption=f"**{title}**\n\n⚡ **LEO EXTRACTOR**")
+            await client.send_file(
+                chat_id,
+                uploaded,
+                caption=f"🎵 **{title}**\n\n💋 __Sirf tumhare liye laayi hoon, jaan~ 🌸__",
+            )
             if prog:
                 await prog.delete()
         else:
-            await event.reply("**__Audio file not found after extraction!__**")
+            await event.reply("🥺 __Oops jaan, audio file download ke baad mili hi nahi!__")
 
     except Exception as e:
         logger.exception("Error during audio extraction or upload")
-        await event.reply(f"**__An error occurred: {e}__**")
+        await event.reply(f"🥺 **Error aa gaya, baby:** `{e}`")
     finally:
         if os.path.exists(download_path):
             os.remove(download_path)
@@ -155,24 +160,52 @@ async def process_audio(client, event, url):
             os.remove(thumbnail_path)
 
 
-@client.on(events.NewMessage(pattern=r'^/adl(?:@\w+)?(?:\s|$)'))
-async def adl_handler(event):
+async def _check_ytdl_access(event) -> bool:
     user_id = event.sender_id
-    if not await has_bot_access(user_id):
+    tier = await get_user_access_tier(user_id)
+    if tier == "owner":
+        return True
+    if tier == "none":
         cfg = await get_shortener_config()
         if cfg.get("enabled"):
             sender = await event.get_sender()
-            uname = getattr(sender, "first_name", None) or "User"
-            txt, btns = await build_telethon_verification_prompt(app, user_id, user_name=uname)
-            await event.reply(txt, buttons=btns, parse_mode="html", link_preview=False)
-            return
+            uname = getattr(sender, "first_name", None) or "Cutie"
+            txt, rows = await build_telethon_verification_prompt(app, user_id, user_name=uname)
+            await send_styled_message(
+                event.chat_id,
+                txt,
+                rows=rows,
+                parse_mode="HTML",
+                reply_to_message_id=event.id,
+                telethon_event=event,
+            )
+            return False
+        settings = await get_bot_settings()
+        if not settings.get("freemium_ytdl", True):
+            await event.reply("💔 **Aww jaan!** Freemium users ke liye `/dl` aur `/adl` abhi band hai~ VIP le lo na 😘")
+            return False
+        return True
+    settings = await get_bot_settings()
+    key = "premium_ytdl" if tier == "premium" else "freemium_ytdl"
+    if not settings.get(key, True):
+        tier_lbl = "Premium" if tier == "premium" else "Freemium"
+        await event.reply(f"💔 **Aww cutie!** `{tier_lbl}` users ke liye `/dl` aur `/adl` abhi band hai~")
+        return False
+    return True
+
+
+@client.on(events.NewMessage(pattern=r'^/adl(?:@\w+)?(?:\s|$)'))
+async def adl_handler(event):
+    user_id = event.sender_id
+    if not await _check_ytdl_access(event):
+        return
     if user_id in ongoing_downloads:
-        await event.reply("**You already have an ongoing download. Please wait until it completes!**")
+        await event.reply("😉 **Sabr rakho handsome!** Tumhara ek download pehle se chal raha hai~")
         return
 
     parts = (event.message.text or "").split(maxsplit=1)
     if len(parts) < 2:
-        await event.reply("**Usage:** `/adl <video-link>`\n\nPlease provide a valid video link!")
+        await event.reply("💋 **Cutie, link toh do!**\nUse: `/adl <video-link>`")
         return
 
     url = parts[1].strip().split()[0]
@@ -181,7 +214,7 @@ async def adl_handler(event):
     try:
         await process_audio(client, event, url)
     except Exception as e:
-        await event.reply(f"**An error occurred:** `{e}`")
+        await event.reply(f"🥺 **Error aa gaya, jaan:** `{e}`")
     finally:
         ongoing_downloads.pop(user_id, None)
 
@@ -199,12 +232,12 @@ async def fetch_video_info(url, ydl_opts, progress_message, check_duration_and_s
     if check_duration_and_size:
         duration = info_dict.get('duration', 0)
         if duration and duration > 3 * 3600:
-            await progress_message.edit("**❌ __Video is longer than 3 hours. Download aborted...__**")
+            await progress_message.edit("🙈 **Uff jaan! Yeh video 3 ghante se bhi lambi hai — itna wait nahi kar sakti baby~**")
             return None
 
         estimated_size = info_dict.get('filesize_approx', 0)
         if estimated_size and estimated_size > 2 * 1024 * 1024 * 1024:
-            await progress_message.edit("**🤞 __Video size is larger than 2GB. Aborting download.__**")
+            await progress_message.edit("🙈 **Aww cutie! Video 2GB se badi hai — thodi chhoti video bhejo na~**")
             return None
 
     return info_dict
@@ -218,22 +251,16 @@ def download_video(url, ydl_opts):
 @client.on(events.NewMessage(pattern=r'^/dl(?:@\w+)?(?:\s|$)'))
 async def dl_handler(event):
     user_id = event.sender_id
-    if not await has_bot_access(user_id):
-        cfg = await get_shortener_config()
-        if cfg.get("enabled"):
-            sender = await event.get_sender()
-            uname = getattr(sender, "first_name", None) or "User"
-            txt, btns = await build_telethon_verification_prompt(app, user_id, user_name=uname)
-            await event.reply(txt, buttons=btns, parse_mode="html", link_preview=False)
-            return
+    if not await _check_ytdl_access(event):
+        return
 
     if user_id in ongoing_downloads:
-        await event.reply("**You already have an ongoing ytdlp download. Please wait until it completes!**")
+        await event.reply("😉 **Itni bechaini, jaan?** Tumhara ek download pehle se chal raha hai~")
         return
 
     parts = (event.message.text or "").split(maxsplit=1)
     if len(parts) < 2:
-        await event.reply("**Usage:** `/dl <video-link>`\n\nPlease provide a valid video link!")
+        await event.reply("💋 **Cutie, video link toh bhejo!**\nUse: `/dl <video-link>`")
         return
 
     url = parts[1].strip().split()[0]
@@ -243,7 +270,7 @@ async def dl_handler(event):
         is_youtube = "youtube.com" in url or "youtu.be" in url
         await process_video(client, event, url, check_duration_and_size=is_youtube)
     except Exception as e:
-        await event.reply(f"**An error occurred:** `{e}`")
+        await event.reply(f"🥺 **Error aa gaya, jaan:** `{e}`")
     finally:
         ongoing_downloads.pop(user_id, None)
 
@@ -262,7 +289,7 @@ def progress_callback(done, total, user_id):
     user_data = user_progress[user_id]
     percent = (done / total) * 100
     completed_blocks = max(0, min(10, int(percent // 10)))
-    progress_bar_str = "▰" * completed_blocks + "▱" * (10 - completed_blocks)
+    progress_bar_str = "💖" * completed_blocks + "🤍" * (10 - completed_blocks)
 
     done_mb = done / (1024 * 1024)
     total_mb = total / (1024 * 1024)
@@ -280,14 +307,14 @@ def progress_callback(done, total, user_id):
     eta_str = time.strftime('%M:%S', time.gmtime(remaining_time))
 
     final = (
-        f"⚡ **LEO EXTRACTOR**\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"⬆️ **Uploading...**\n"
-        f"`{progress_bar_str}` **{percent:.1f}%**\n\n"
+        f"🌸 **LEO EXTRACTOR 💋**\n"
+        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        f"⬆️ **Tumhare paas bhej rahi hoon…**\n"
+        f"{progress_bar_str} **{percent:.1f}%**\n\n"
         f"📦 **Size:** `{done_mb:.2f} MB / {total_mb:.2f} MB`\n"
         f"🚀 **Speed:** `{speed_mbs:.2f} MB/s`\n"
         f"⏱ **ETA:** `{eta_str}`\n"
-        f"━━━━━━━━━━━━━━━━━━"
+        f"> __Bas aa gayi main, jaan~__ 😘"
     )
 
     if done >= total:
@@ -317,7 +344,7 @@ async def process_video(client, event, url, check_duration_and_size=False):
         'quiet': True,
     }
     prog = None
-    progress_message = await event.reply("**__Starting download...__**")
+    progress_message = await event.reply("🎬 __Ek second jaan, tumhari video nikaal rahi hoon~__ 💋")
     logger.info("Starting the download process...")
     try:
         info_dict = await fetch_video_info(url, ydl_opts, progress_message, check_duration_and_size)
@@ -326,7 +353,7 @@ async def process_video(client, event, url, check_duration_and_size=False):
 
         await asyncio.to_thread(download_video, url, ydl_opts)
         if not os.path.exists(download_path):
-            await event.reply("**__File not found after download. Something went wrong!__**")
+            await event.reply("🥺 __Oops baby, video download ke baad mili hi nahi!__")
             return
 
         title = info_dict.get('title', 'LEO EXTRACTOR')
@@ -358,14 +385,14 @@ async def process_video(client, event, url, check_duration_and_size=False):
 
         if os.path.getsize(download_path) > SIZE:
             await progress_message.delete()
-            prog = await client.send_message(chat_id, "**__Splitting and uploading large video...__**")
+            prog = await client.send_message(chat_id, "✨ __Video thodi badi hai baby, cute parts mein split karke bhej rahi hoon~__ 💋")
             await split_and_upload_file(app, chat_id, download_path, caption)
             if prog:
                 await prog.delete()
             return
 
         await progress_message.delete()
-        prog = await client.send_message(chat_id, "**__Starting Upload...__**")
+        prog = await client.send_message(chat_id, "💋 __Bas ab tumhe bhejne ke liye ready ho rahi hoon, jaan~__")
         uploaded = await fast_upload(
             client, download_path,
             reply=prog,
@@ -374,7 +401,7 @@ async def process_video(client, event, url, check_duration_and_size=False):
         await client.send_file(
             event.chat_id,
             uploaded,
-            caption=f"**{title}**",
+            caption=f"🎬 **{title}**\n\n💋 __Sirf tumhare liye laayi hoon, handsome~ 🌸__",
             attributes=[
                 DocumentAttributeVideo(
                     duration=metadata['duration'],
@@ -389,7 +416,7 @@ async def process_video(client, event, url, check_duration_and_size=False):
             await prog.delete()
     except Exception as e:
         logger.exception("An error occurred during download or upload.")
-        await event.reply(f"**__An error occurred: {e}__**")
+        await event.reply(f"🥺 **Error aa gaya, baby:** `{e}`")
     finally:
         if os.path.exists(download_path):
             os.remove(download_path)
@@ -401,11 +428,11 @@ async def process_video(client, event, url, check_duration_and_size=False):
 
 async def split_and_upload_file(app, sender, file_path, caption):
     if not os.path.exists(file_path):
-        await app.send_message(sender, "❌ File not found!")
+        await app.send_message(sender, "🥺 File nahi mili, jaan!")
         return
 
     file_size = os.path.getsize(file_path)
-    start = await app.send_message(sender, f"ℹ️ File size: {file_size / (1024 * 1024):.2f} MB")
+    start = await app.send_message(sender, f"✨ File size: `{file_size / (1024 * 1024):.2f} MB`")
     PART_SIZE = int(1.9 * 1024 * 1024 * 1024)
 
     part_number = 0
@@ -422,13 +449,13 @@ async def split_and_upload_file(app, sender, file_path, caption):
                 async with aiofiles.open(part_file, mode="wb") as part_f:
                     await part_f.write(chunk)
 
-                edit = await app.send_message(sender, f"⬆️ Uploading part {part_number + 1}...")
-                part_caption = f"{caption} \n\n**Part : {part_number + 1}**"
+                edit = await app.send_message(sender, f"💋 Part {part_number + 1} bhej rahi hoon, cutie~")
+                part_caption = f"🎬 **{caption}**\n\n📦 **Part:** `{part_number + 1}` • 💋 __LEO EXTRACTOR__"
                 await app.send_document(
                     sender, document=part_file, caption=part_caption,
                     progress=progress_bar,
                     progress_args=(
-                        "⬆️ **Uploading Part...**",
+                        "⬆️ **Part bhej rahi hoon, jaan…**",
                         edit,
                         time.time()
                     )
@@ -449,7 +476,7 @@ PROGRESS_BAR = """
 📦 **Size:** `{1} / {2}`
 🚀 **Speed:** `{3}/s`
 ⏱ **ETA:** `{4}`
-━━━━━━━━━━━━━━━━━━"""
+> __Bas tumhare liye jaldi laa rahi hoon, jaan~__ 😘"""
 
 
 async def get_seconds(time_string: str) -> int:
@@ -488,9 +515,9 @@ async def progress_bar(current: int, total: int, ud_type: str, message, start: f
         eta_str = TimeFormatter(time_to_completion)
 
         filled = max(0, min(10, math.floor(percentage / 10)))
-        progress = "▰" * filled + "▱" * (10 - filled)
+        progress = "💖" * filled + "🤍" * (10 - filled)
 
-        progress_text = f"`{progress}` **{percentage:.1f}%**\n" + PROGRESS_BAR.format(
+        progress_text = f"{progress} **{percentage:.1f}%**\n" + PROGRESS_BAR.format(
             round(percentage, 2),
             humanbytes(current),
             humanbytes(total),
@@ -500,8 +527,8 @@ async def progress_bar(current: int, total: int, ud_type: str, message, start: f
         try:
             await message.edit(
                 text=(
-                    f"⚡ **LEO EXTRACTOR**\n"
-                    f"━━━━━━━━━━━━━━━━━━\n"
+                    f"🌸 **LEO EXTRACTOR 💋**\n"
+                    f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
                     f"{ud_type}\n"
                     f"{progress_text}"
                 )

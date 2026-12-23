@@ -3,6 +3,7 @@
 # See LICENSE file in the repository root for full license text.
 
 import asyncio
+import html
 import io
 import random
 from urllib.parse import urlparse
@@ -11,7 +12,6 @@ import aiohttp
 from PIL import Image
 from pyrogram import filters
 from pyrogram.enums import ParseMode
-from pyrogram.types import InlineKeyboardButton as IK, InlineKeyboardMarkup as IKM
 from telethon import events
 
 from config import OWNER_ID
@@ -28,12 +28,21 @@ from utils.func import (
     START_CAPTION,
 )
 from utils.shortener import build_generate_key_prompt, format_hours_label, is_valid_url
+from utils.ui import (
+    STYLE_DANGER,
+    STYLE_PRIMARY,
+    STYLE_SUCCESS,
+    btn,
+    send_styled_message,
+    send_styled_photo,
+    to_pyrogram_markup,
+)
 
 ANIME_SFW_CATEGORIES = ("neko", "waifu", "kitsune", "husbando")
 ANIME_API_HEADERS = {"User-Agent": "SaveRestrictedContentBot/3.0"}
 START_PHOTO_LIMIT = 20
 
-# In-memory lightweight index: [{"slot": int, "file_id": str, "ext": str}]
+# In-memory lightweight index: [{"slot": int, "file_id": str, "botapi_file_id": str, "ext": str}]
 _photo_pool: list[dict] = []
 _last_photo_slot: int | None = None
 _seed_task: asyncio.Task | None = None
@@ -75,10 +84,15 @@ def _compress_to_jpeg(raw_bytes: bytes) -> tuple[bytes, str]:
 async def _load_photo_pool_from_db():
     global _photo_pool
     docs = await start_photos_collection.find(
-        {}, {"_id": 0, "slot": 1, "file_id": 1, "ext": 1}
+        {}, {"_id": 0, "slot": 1, "file_id": 1, "botapi_file_id": 1, "ext": 1}
     ).sort("slot", 1).to_list(length=START_PHOTO_LIMIT)
     _photo_pool = [
-        {"slot": int(d["slot"]), "file_id": d.get("file_id") or "", "ext": d.get("ext") or "jpg"}
+        {
+            "slot": int(d["slot"]),
+            "file_id": d.get("file_id") or "",
+            "botapi_file_id": d.get("botapi_file_id") or "",
+            "ext": d.get("ext") or "jpg",
+        }
         for d in docs
     ]
 
@@ -147,12 +161,13 @@ async def _seed_start_photos():
                                     "ext": ext,
                                     "image_bytes": compressed,
                                     "file_id": "",
+                                    "botapi_file_id": "",
                                 }
                             },
                             upsert=True,
                         )
                         seen_urls.add(img_url)
-                        _photo_pool.append({"slot": slot, "file_id": "", "ext": ext})
+                        _photo_pool.append({"slot": slot, "file_id": "", "botapi_file_id": "", "ext": ext})
                     except Exception as e:
                         print(f"Failed saving start photo slot: {e}", flush=True)
 
@@ -176,7 +191,7 @@ def _pick_random_photo() -> dict | None:
     return picked
 
 
-async def _send_start_photo(message, kb):
+async def _send_start_photo(message, rows: list[list[dict]]):
     if not _photo_pool:
         await _load_photo_pool_from_db()
     picked = _pick_random_photo()
@@ -184,22 +199,60 @@ async def _send_start_photo(message, kb):
         return False
 
     slot = picked["slot"]
+    botapi_fid = picked.get("botapi_file_id") or ""
+    if botapi_fid:
+        ok, new_fid = await send_styled_photo(
+            message.chat.id,
+            photo_file_id=botapi_fid,
+            caption=START_CAPTION,
+            rows=rows,
+            parse_mode="HTML",
+            reply_to_message_id=message.id,
+        )
+        if ok:
+            return True
+        print(f"Cached Bot API start photo failed (slot {slot}), re-uploading from DB", flush=True)
+
+    doc = await start_photos_collection.find_one({"slot": slot}, {"image_bytes": 1, "ext": 1})
+    if doc and doc.get("image_bytes"):
+        ext = doc.get("ext") or "jpg"
+        ok, new_fid = await send_styled_photo(
+            message.chat.id,
+            photo_bytes=bytes(doc["image_bytes"]),
+            filename=f"start_{slot}.{ext}",
+            caption=START_CAPTION,
+            rows=rows,
+            parse_mode="HTML",
+            reply_to_message_id=message.id,
+        )
+        if ok:
+            if new_fid:
+                picked["botapi_file_id"] = new_fid
+                await start_photos_collection.update_one(
+                    {"slot": slot}, {"$set": {"botapi_file_id": new_fid}}
+                )
+            return True
+
+    # Pyrogram fallback
+    kb = to_pyrogram_markup(rows)
     file_id = picked.get("file_id") or ""
     if file_id:
         try:
-            await message.reply_photo(file_id, caption=START_CAPTION, reply_markup=kb)
+            await message.reply_photo(
+                file_id, caption=START_CAPTION, reply_markup=kb, parse_mode=ParseMode.HTML
+            )
             return True
         except Exception as e:
-            print(f"Cached start photo file_id failed (slot {slot}), re-uploading from DB: {e}", flush=True)
+            print(f"Cached Pyrogram start photo failed (slot {slot}), re-uploading: {e}", flush=True)
 
-    # First-time upload or refreshed bot token: read bytes from MongoDB and cache file_id
-    doc = await start_photos_collection.find_one({"slot": slot}, {"image_bytes": 1, "ext": 1})
     if not doc or not doc.get("image_bytes"):
         return False
 
     buf = io.BytesIO(bytes(doc["image_bytes"]))
     buf.name = f"start_{slot}.{doc.get('ext') or 'jpg'}"
-    sent = await message.reply_photo(buf, caption=START_CAPTION, reply_markup=kb)
+    sent = await message.reply_photo(
+        buf, caption=START_CAPTION, reply_markup=kb, parse_mode=ParseMode.HTML
+    )
     if sent and getattr(sent, "photo", None):
         new_fid = sent.photo.file_id
         picked["file_id"] = new_fid
@@ -213,18 +266,24 @@ async def _send_start_photo(message, kb):
 async def add_premium_handler(event):
     if not await is_private_chat(event):
         await event.respond(
-            'This command can only be used in private chats for security reasons.'
+            "🙈 <b>Shh cutie!</b> Yeh command sirf private chat mein use karo, sabke saamne nahi~",
+            parse_mode="html",
         )
         return
     user_id = event.sender_id
     if user_id not in OWNER_ID:
-        await event.respond('This command is restricted to the bot owner.')
+        await event.respond(
+            "🚫 <i>Naughty! Yeh sirf mere boss (Owner) ke liye reserved hai 😘</i>",
+            parse_mode="html",
+        )
         return
     parts = (event.message.text or '').split()
     if len(parts) != 4:
         await event.respond(
-            "Invalid format. Use: /add user_id duration_value duration_unit\n"
-            "Example: /add 123456 1 week"
+            "✨ <b>Format galat hai, boss~</b>\n"
+            "Use: <code>/add user_id duration_value duration_unit</code>\n"
+            "Example: <code>/add 123456 1 week</code>",
+            parse_mode="html",
         )
         return
     try:
@@ -232,34 +291,47 @@ async def add_premium_handler(event):
         duration_value = int(parts[2])
         duration_unit = parts[3].lower()
         if duration_value <= 0:
-            await event.respond('Duration value must be a positive integer.')
+            await event.respond("⚠️ Duration value positive integer honi chahiye.")
             return
         if duration_unit not in VALID_UNITS:
             await event.respond(
-                "Invalid duration unit. Choose from: min, hours, days, weeks, month, year, decades"
+                "⚠️ Invalid unit! Choose from: <code>min, hours, days, weeks, month, year, decades</code>",
+                parse_mode="html",
             )
             return
         success, result = await add_premium_user(target_user_id, duration_value, duration_unit)
         if success:
             formatted_expiry = format_ist(result)
             await event.respond(
-                f"✅ User {target_user_id} added as premium member\n"
-                f"Subscription valid until: {formatted_expiry} (IST)"
+                f"💎 <b>VIP Access Granted!</b> ✨\n"
+                f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                f"👤 <b>User:</b> <code>{target_user_id}</code>\n"
+                f"⏳ <b>Valid Until:</b> <code>{formatted_expiry} (IST)</code>",
+                parse_mode="html",
             )
             try:
                 await bot_client.send_message(
                     target_user_id,
-                    f"✅ You have been added as a premium member\n"
-                    f"**Validity up to**: {formatted_expiry} (IST)"
+                    f"💎 <b>Hey Handsome~ Tumhare Liye VIP Surprise Hai!</b> 💋\n"
+                    f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                    f"<blockquote>"
+                    f"✨ Mubarak ho jaan! Ab tum mere <b>Premium Club</b> mein ho~\n"
+                    f"⏳ <b>Mera VIP Saath:</b> <code>{formatted_expiry} (IST)</code>"
+                    f"</blockquote>\n\n"
+                    f"Ab jaldi <code>/start</code> dabao aur sirf mere saath time spend karo 😘",
+                    parse_mode="html",
                 )
             except Exception as notify_err:
-                await event.respond(f"⚠️ Added in database, but could not notify user: {notify_err}")
+                await event.respond(
+                    f"⚠️ Database mein add ho gaya, par user ko notify nahi ho paaya: <code>{html.escape(str(notify_err))}</code>",
+                    parse_mode="html",
+                )
         else:
-            await event.respond(f'❌ Failed to add premium user: {result}')
+            await event.respond(f"❌ Failed to add premium user: <code>{html.escape(str(result))}</code>", parse_mode="html")
     except ValueError:
-        await event.respond('Invalid user ID or duration value. Both must be integers.')
+        await event.respond("❌ Invalid user ID or duration value. Both must be integers.")
     except Exception as e:
-        await event.respond(f'Error: {str(e)}')
+        await event.respond(f"❌ Error: <code>{html.escape(str(e))}</code>", parse_mode="html")
 
 
 @app.on_message(filters.command("start"))
@@ -273,19 +345,19 @@ async def start_handler(client, message):
     admin_contact = settings.get("admin_contact", "")
 
     rows = [[
-        IK("🔑 Login", callback_data="start_login"),
-        IK("❓ Help", callback_data="start_help"),
+        btn("🔑 Login", callback_data="start_login", style=STYLE_SUCCESS),
+        btn("❓ Help", callback_data="start_help", style=STYLE_PRIMARY),
     ]]
     link_row = []
     if is_valid_url(join_link):
-        link_row.append(IK("📢 Join Channel", url=join_link))
+        link_row.append(btn("📢 Join Channel", url=join_link, style=STYLE_PRIMARY))
     if is_valid_url(admin_contact):
-        link_row.append(IK("💬 Contact Admin", url=admin_contact))
+        link_row.append(btn("💋 Contact Admin", url=admin_contact, style=STYLE_DANGER))
     if link_row:
         rows.append(link_row)
     if uid in OWNER_ID:
-        rows.append([IK("⚙️ Admin Settings", callback_data="admin_cb:open")])
-    kb = IKM(rows)
+        rows.append([btn("⚙️ Admin Settings", callback_data="admin_cb:open", style=STYLE_PRIMARY)])
+
     parts = (message.text or "").split(maxsplit=1)
     payload = parts[1].strip() if len(parts) == 2 else ""
 
@@ -302,59 +374,80 @@ async def start_handler(client, message):
                 if tier == "premium"
                 else settings.get("freemium_limit", 0)
             )
-            tier_label = "Premium" if tier == "premium" else "Freemium"
-            await message.reply_text(
-                f"✅ **Verification Successful!**\n\n"
-                f"🎫 **Tier:** `{tier_label}`\n"
-                f"📥 **Batch Limit:** `{limit_val}`\n"
-                f"⏳ **Access Granted For:** `{hrs_lbl}`\n"
-                f"🕒 **Valid Till:** `{exp_lbl} IST`\n\n"
-                f"{START_CAPTION}",
-                reply_markup=kb,
+            tier_label = "Premium 💎" if tier == "premium" else "Freemium 🌸"
+            verify_msg = (
+                f"💖 <b>Mmm… Verification Complete, Jaan!</b> 💋\n"
+                f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                f"<blockquote>"
+                f"🎫 <b>Tier:</b> <code>{tier_label}</code>\n"
+                f"📥 <b>Batch Limit:</b> <code>{limit_val}</code>\n"
+                f"⏳ <b>Mera Saath Milega:</b> <code>{hrs_lbl}</code>\n"
+                f"🕒 <b>Valid Till:</b> <code>{exp_lbl} IST</code>"
+                f"</blockquote>\n\n"
+                f"{START_CAPTION}"
+            )
+            await send_styled_message(
+                message.chat.id,
+                verify_msg,
+                rows=rows,
+                parse_mode="HTML",
+                reply_to_message_id=message.id,
+                pyro_message=message,
             )
             return
 
         reason_map = {
-            "already_used": "⚠️ <b>Yeh verification link pehle hi use ho chuka hai!</b> Naya link open karein:",
-            "wrong_user": "🚫 <b>Yeh verification link kisi aur user ke liye generate hua tha!</b> Apna link open karein:",
-            "expired_link": "⌛ <b>Verification link expire ho gaya tha!</b> Naya link open karein:",
-            "invalid": "❌ <b>Invalid verification token!</b> Niche diye link se verify karein:",
+            "already_used": "⚠️ <b>Aww jaan, yeh link toh pehle hi use ho chuka hai!</b> Naya fresh link lo na:",
+            "wrong_user": "🚫 <b>Arre cutie! Yeh link kisi aur ke liye tha, tumhare liye nahi~</b> Apna link open karo:",
+            "expired_link": "⌛ <b>Itni der kar di? Link expire ho gaya, baby!</b> Naya link banao:",
+            "invalid": "❌ <b>Oops! Yeh token valid nahi hai, jaan~</b> Niche se phir se verify karo:",
         }
         notice = reason_map.get(v_res.get("reason"), reason_map["invalid"])
         if not has_access:
-            uname = message.from_user.first_name or "User"
-            prompt_text, prompt_kb = await build_generate_key_prompt(
+            uname = message.from_user.first_name or "Cutie"
+            prompt_text, prompt_rows = await build_generate_key_prompt(
                 uid, user_name=uname, extra_notice=notice
             )
-            await message.reply_text(
+            await send_styled_message(
+                message.chat.id,
                 prompt_text,
-                reply_markup=prompt_kb,
-                parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
+                rows=prompt_rows,
+                parse_mode="HTML",
+                reply_to_message_id=message.id,
+                pyro_message=message,
             )
             return
 
     if not has_access:
         cfg = await get_shortener_config()
         if cfg.get("enabled"):
-            uname = message.from_user.first_name or "User"
-            prompt_text, prompt_kb = await build_generate_key_prompt(uid, user_name=uname)
-            await message.reply_text(
+            uname = message.from_user.first_name or "Cutie"
+            prompt_text, prompt_rows = await build_generate_key_prompt(uid, user_name=uname)
+            await send_styled_message(
+                message.chat.id,
                 prompt_text,
-                reply_markup=prompt_kb,
-                parse_mode=ParseMode.HTML,
-                disable_web_page_preview=True,
+                rows=prompt_rows,
+                parse_mode="HTML",
+                reply_to_message_id=message.id,
+                pyro_message=message,
             )
             return
 
     try:
-        sent = await _send_start_photo(message, kb)
+        sent = await _send_start_photo(message, rows)
         if sent:
             return
     except Exception as e:
         print(f"Could not send DB start photo: {e}", flush=True)
 
-    await message.reply_text(START_CAPTION, reply_markup=kb)
+    await send_styled_message(
+        message.chat.id,
+        START_CAPTION,
+        rows=rows,
+        parse_mode="HTML",
+        reply_to_message_id=message.id,
+        pyro_message=message,
+    )
 
 
 async def run_premium_plugin():

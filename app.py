@@ -9,7 +9,7 @@ app = Flask(__name__)
 
 @app.route("/")
 def welcome():
-    # Render the welcome page with animated "LEO EXTRACTOR" text
+    # Render the redesigned flirty welcome page
     return render_template("welcome.html")
 
 

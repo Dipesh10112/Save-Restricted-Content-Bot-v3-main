@@ -1,9 +1,11 @@
-# Copyright (c) 2025 devgagan : https://github.com/devgaganin.  
-# Licensed under the GNU General Public License v3.0.  
+# Copyright (c) 2025 devgagan : https://github.com/devgaganin.
+# Licensed under the GNU General Public License v3.0.
 # See LICENSE file in the repository root for full license text.
 
-from shared_client import client as bot_client
+import html
+import logging
 from telethon import events
+from shared_client import client as bot_client
 from utils.func import (
     get_bot_settings,
     get_premium_details,
@@ -18,7 +20,6 @@ from utils.func import (
     format_ist,
 )
 from config import OWNER_ID
-import logging
 
 logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -49,23 +50,33 @@ async def stats_handler(event):
         })
         active_batches = len(ACTIVE_USERS)
         await event.respond(
-            "📊 **Bot Statistics**\n\n"
-            f"👥 **Users in DB:** {total_users}\n"
-            f"🔑 **Logged-in Users:** {logged_in}\n"
-            f"🤖 **Custom Bots:** {custom_bots}\n"
-            f"💎 **Active Premium (/add):** {active_premium}\n"
-            f"🔓 **Shortener Verified (Freemium):** {active_freemium}\n"
-            f"⚙️ **Active Batches:** {active_batches}"
+            "📊 <b>Bot Ki Dhadkan — Live Stats</b> ✨\n"
+            "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+            "<blockquote>"
+            f"👥 <b>Total Cuties in DB:</b> <code>{total_users}</code>\n"
+            f"🔑 <b>Logged-in Users:</b> <code>{logged_in}</code>\n"
+            f"🤖 <b>Custom Bots:</b> <code>{custom_bots}</code>\n"
+            f"💎 <b>Active VIP (/add):</b> <code>{active_premium}</code>\n"
+            f"🔓 <b>Shortener Verified:</b> <code>{active_freemium}</code>\n"
+            f"⚡ <b>Active Batches:</b> <code>{active_batches}</code>"
+            "</blockquote>",
+            parse_mode="html",
         )
     except Exception as e:
         logger.error(f'Error fetching stats: {e}')
-        await event.respond(f'❌ Error fetching stats: {e}')
+        await event.respond(
+            f"❌ Error fetching stats: <code>{html.escape(str(e))}</code>",
+            parse_mode="html",
+        )
 
 
 @bot_client.on(events.NewMessage(pattern=r'^/status(?:@\w+)?$'))
 async def status_handler(event):
     if not await is_private_chat(event):
-        await event.respond("This command can only be used in private chats for security reasons.")
+        await event.respond(
+            "🙈 <b>Shh baby!</b> Yeh secret status private chat mein dekho na~",
+            parse_mode="html",
+        )
         return
 
     user_id = event.sender_id
@@ -79,22 +90,27 @@ async def status_handler(event):
     prem_lim = settings.get("premium_limit", 500)
 
     if user_id in OWNER_ID:
-        premium_status = f"👑 Owner (Lifetime Premium, Limit: {prem_lim})"
+        premium_status = f"👑 Mere Boss (Lifetime VIP • Limit: {prem_lim})"
     else:
-        premium_status = "❌ Not verified / Not a premium member"
+        premium_status = "💔 Abhi verified/VIP nahi ho, jaan~"
         premium_details = await get_premium_details(user_id)
         if premium_details:
             formatted_expiry = format_ist(premium_details["subscription_end"])
             if premium_details.get("verified_via") == "shortener":
-                premium_status = f"🔓 Verified (Freemium) until {formatted_expiry} (IST) — Limit: {free_lim}"
+                premium_status = f"🌸 Verified (Freemium) till {formatted_expiry} IST • Limit: {free_lim}"
             else:
-                premium_status = f"💎 Premium until {formatted_expiry} (IST) — Limit: {prem_lim}"
+                premium_status = f"💎 Mere VIP Jaan till {formatted_expiry} IST • Limit: {prem_lim}"
 
     await event.respond(
-        "**Your current status:**\n\n"
-        f"**Login Status:** {'✅ Active' if session_active else '❌ Inactive'}\n"
-        f"**Custom Bot:** {'✅ Configured' if bot_active else '❌ Not set'}\n"
-        f"**Premium:** {premium_status}"
+        "💖 <b>Dekho Jaan, Tumhara Current Status~</b> 💋\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        "<blockquote>"
+        f"🔑 <b>Login Status:</b> {'✅ Mere Kareeb Ho (Active)' if session_active else '❌ Abhi Door Ho (/login karo)'}\n"
+        f"🤖 <b>Custom Bot:</b> {'✅ Ready Hai' if bot_active else '❌ Set Nahi (/setbot karo)'}\n"
+        f"💎 <b>Plan Status:</b> {html.escape(premium_status)}"
+        "</blockquote>\n\n"
+        "<i>Kuch bhi update karna ho toh bas bolo, main yahin hoon 😘</i>",
+        parse_mode="html",
     )
 
 
@@ -107,15 +123,21 @@ async def remove_premium_handler(event):
         return
     args = (event.text or '').split()
     if len(args) != 2:
-        await event.respond('Usage: /rem user_id\nExample: /rem 123456789')
+        await event.respond(
+            "✨ <b>Usage:</b> <code>/rem user_id</code>\nExample: <code>/rem 123456789</code>",
+            parse_mode="html",
+        )
         return
     try:
         target_user_id = int(args[1])
     except ValueError:
-        await event.respond('❌ Invalid user ID. Please provide a valid numeric user ID.')
+        await event.respond("❌ Invalid user ID. Numeric user ID bhejein.")
         return
     if not await has_bot_access(target_user_id):
-        await event.respond(f'❌ User {target_user_id} does not have an active subscription.')
+        await event.respond(
+            f"❌ User <code>{target_user_id}</code> ke paas koi active subscription nahi hai.",
+            parse_mode="html",
+        )
         return
     try:
         target_name = 'Unknown'
@@ -128,17 +150,29 @@ async def remove_premium_handler(event):
         if result.deleted_count > 0:
             invalidate_premium_cache(target_user_id)
             await event.respond(
-                f'✅ Premium subscription successfully removed from {target_name} ({target_user_id}).'
+                f"💔 <b>VIP Access Removed</b>\n"
+                f"User: <b>{html.escape(target_name)}</b> (<code>{target_user_id}</code>)",
+                parse_mode="html",
             )
             try:
                 await bot_client.send_message(
                     target_user_id,
-                    '⚠️ Your premium subscription has been removed by the administrator.'
+                    "💔 <b>Aww Jaan… Dil Tod Diya?</b> 🥺\n"
+                    "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                    "<blockquote>Admin ne tumhara VIP access hata diya hai… "
+                    "par phir se /start ya admin se baat karke mere paas wapas aa sakte ho 💋</blockquote>",
+                    parse_mode="html",
                 )
             except Exception as e:
                 logger.error(f'Could not notify user {target_user_id} about premium removal: {e}')
         else:
-            await event.respond(f'❌ Failed to remove premium from user {target_user_id}.')
+            await event.respond(
+                f"❌ Failed to remove premium from user <code>{target_user_id}</code>.",
+                parse_mode="html",
+            )
     except Exception as e:
         logger.error(f'Error removing premium from {target_user_id}: {e}')
-        await event.respond(f'❌ Error removing premium: {str(e)}')
+        await event.respond(
+            f"❌ Error removing premium: <code>{html.escape(str(e))}</code>",
+            parse_mode="html",
+        )

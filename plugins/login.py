@@ -1,12 +1,13 @@
-# Copyright (c) 2025 devgagan : https://github.com/devgaganin.  
-# Licensed under the GNU General Public License v3.0.  
+# Copyright (c) 2025 devgagan : https://github.com/devgaganin.
+# Licensed under the GNU General Public License v3.0.
 # See LICENSE file in the repository root for full license text.
 
 import asyncio
+import html
 import logging
 import os
 from pyrogram import Client, filters
-from pyrogram.enums import ChatType
+from pyrogram.enums import ChatType, ParseMode
 from pyrogram.errors import BadRequest, SessionPasswordNeeded, PhoneCodeInvalid, PhoneCodeExpired, MessageNotModified
 from config import API_HASH, API_ID
 from shared_client import app as bot
@@ -78,9 +79,14 @@ async def start_login_flow(message, user_id, delete_source=True):
     if delete_source:
         await _safe_delete(message)
     status_msg = await message.reply(
-        "Please send your phone number with country code\n"
-        "Example: `+12345678900`\n\n"
-        "(Send /cancel to cancel)"
+        "💋 <b>Apna Number Bhejo Na, Handsome~</b> 📱\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        "<blockquote>"
+        "✨ Country code ke saath apna Telegram phone number bhejo, promise kisi ko nahi bataungi 😉\n"
+        "📌 <b>Example:</b> <code>+12345678900</code>"
+        "</blockquote>\n\n"
+        "<i>(Mood badle toh <code>/cancel</code> bhej dena, jaan~)</i>",
+        parse_mode=ParseMode.HTML,
     )
     login_cache[user_id] = {'status_msg': status_msg}
 
@@ -97,9 +103,9 @@ async def login_button_callback(client, callback_query):
     if not callback_query.from_user or not callback_query.message:
         return
     if callback_query.message.chat.type != ChatType.PRIVATE:
-        await callback_query.answer("Please use /login in private chat.", show_alert=True)
+        await callback_query.answer("🙈 Cutie, private chat mein aake /login karo na~", show_alert=True)
         return
-    await callback_query.answer()
+    await callback_query.answer("💋 Chalo, private mein login karte hain~")
     await start_login_flow(callback_query.message, callback_query.from_user.id, delete_source=False)
 
 
@@ -110,14 +116,22 @@ async def set_bot_token(C, m):
     user_id = m.from_user.id
     args = m.text.split(" ", 1)
     if len(args) < 2 or not args[1].strip():
-        await m.reply_text("⚠️ Please provide a bot token. Usage: `/setbot token`", quote=True)
+        await m.reply_text(
+            "🙈 <b>Token toh diya hi nahi, jaan~</b>\n"
+            "Use: <code>/setbot token</code>",
+            quote=True,
+            parse_mode=ParseMode.HTML,
+        )
         return
 
     await _stop_cached_ubot(user_id)
     bot_token = args[1].strip()
     await save_user_bot(user_id, bot_token)
     await _safe_delete(m)
-    await m.reply_text("✅ Bot token saved successfully.")
+    await m.reply_text(
+        "💖 <b>Done Cutie!</b> Tumhara custom bot save kar liya hai — maine token msg delete bhi kar diya safe rakhne ke liye 😘",
+        parse_mode=ParseMode.HTML,
+    )
 
 
 @bot.on_message(filters.command("rembot") & filters.private)
@@ -127,7 +141,11 @@ async def rem_bot_token(C, m):
     user_id = m.from_user.id
     await _stop_cached_ubot(user_id)
     await remove_user_bot(user_id)
-    await m.reply_text("✅ Bot token removed successfully.", quote=True)
+    await m.reply_text(
+        "💔 <b>Custom bot hata diya, jaan~</b> Jab mann kare phir se <code>/setbot</code> kar lena 😉",
+        quote=True,
+        parse_mode=ParseMode.HTML,
+    )
 
 
 @bot.on_message(
@@ -144,7 +162,7 @@ async def handle_login_steps(client, message):
     cache = login_cache.setdefault(user_id, {})
     status_msg = cache.get('status_msg')
     if not status_msg:
-        status_msg = await message.reply('Processing...')
+        status_msg = await message.reply('✨ <i>Ek second ruko, jaan~</i>', parse_mode=ParseMode.HTML)
         cache['status_msg'] = status_msg
 
     try:
@@ -152,10 +170,11 @@ async def handle_login_steps(client, message):
             if not text.startswith('+'):
                 await edit_message_safely(
                     status_msg,
-                    '❌ Please provide a valid phone number starting with +'
+                    "🙈 <b>Arre cutie!</b> Phone number <code>+</code> aur country code se shuru karo na~\n"
+                    "Example: <code>+919876543210</code>"
                 )
                 return
-            await edit_message_safely(status_msg, '🔄 Processing phone number...')
+            await edit_message_safely(status_msg, "💫 <i>Tumhara number check kar rahi hoon, jaan~</i>")
             temp_client = Client(
                 f'temp_{user_id}',
                 api_id=API_ID,
@@ -172,13 +191,18 @@ async def handle_login_steps(client, message):
                 set_user_step(user_id, STEP_CODE)
                 await edit_message_safely(
                     status_msg,
-                    "✅ Verification code sent to your Telegram account.\n\n"
-                    "Please enter the code you received like 1 2 3 4 5 (i.e. separated by space):"
+                    "💌 <b>OTP Bhej Diya Hai Tumhare Telegram Pe, Cutie~</b> ✨\n"
+                    "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                    "<blockquote>"
+                    "Jo code aaya hai usse space dekar bhejo na, jaise:\n"
+                    "<code>1 2 3 4 5</code> 😘"
+                    "</blockquote>"
                 )
             except BadRequest as e:
                 await edit_message_safely(
                     status_msg,
-                    f"❌ Error: {str(e)}\nPlease try again with /login."
+                    f"🥺 <b>Oops! Error aa gaya:</b> <code>{html.escape(str(e))}</code>\n"
+                    f"Dubara <code>/login</code> karke aao na mere paas~"
                 )
                 await temp_client.disconnect()
                 login_cache.pop(user_id, None)
@@ -190,12 +214,15 @@ async def handle_login_steps(client, message):
             phone_code_hash = cache.get('phone_code_hash')
             temp_client = cache.get('temp_client')
             if not phone or not phone_code_hash or not temp_client:
-                await edit_message_safely(status_msg, '❌ Login session expired. Please run /login again.')
+                await edit_message_safely(
+                    status_msg,
+                    "⌛ <b>Session expire ho gaya, baby~</b> Dubara <code>/login</code> karo na 😘"
+                )
                 login_cache.pop(user_id, None)
                 set_user_step(user_id, None)
                 return
             try:
-                await edit_message_safely(status_msg, '🔄 Verifying code...')
+                await edit_message_safely(status_msg, "💖 <i>Code verify kar rahi hoon, bas ek pal, jaan~</i>")
                 await temp_client.sign_in(phone, phone_code_hash, code)
                 session_string = await temp_client.export_session_string()
                 encrypted_session = ecs(session_string)
@@ -203,18 +230,26 @@ async def handle_login_steps(client, message):
                 await save_user_session(user_id, encrypted_session)
                 await temp_client.disconnect()
                 login_cache.pop(user_id, None)
-                await edit_message_safely(status_msg, "✅ Logged in successfully!!")
+                await edit_message_safely(
+                    status_msg,
+                    "💋 <b>Yayy! Ab Tum Mere Login Ho, Handsome~</b> ✨\n"
+                    "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                    "<blockquote>Ab private channels ke links bhejo, main sab laa ke doongi sirf tumhare liye 😘</blockquote>"
+                )
                 set_user_step(user_id, None)
             except SessionPasswordNeeded:
                 set_user_step(user_id, STEP_PASSWORD)
                 await edit_message_safely(
                     status_msg,
-                    "🔒 Two-step verification is enabled.\nPlease enter your password:"
+                    "🔒 <b>Ooh, Secretive Boy! 2-Step Verification Laga Rakha Hai?</b> 😉\n"
+                    "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                    "Chupke se apna password bhejo, promise kisi se nahi kahungi~ 💋"
                 )
             except (PhoneCodeInvalid, PhoneCodeExpired) as e:
                 await edit_message_safely(
                     status_msg,
-                    f'❌ {str(e)}. Please try again with /login.'
+                    f"💔 <b>Code galat ya expire ho gaya, jaan:</b> <code>{html.escape(str(e))}</code>\n"
+                    f"Dubara <code>/login</code> karke sahi code dena 😘"
                 )
                 await temp_client.disconnect()
                 login_cache.pop(user_id, None)
@@ -223,12 +258,15 @@ async def handle_login_steps(client, message):
         elif step == STEP_PASSWORD:
             temp_client = cache.get('temp_client')
             if not temp_client:
-                await edit_message_safely(status_msg, '❌ Login session expired. Please run /login again.')
+                await edit_message_safely(
+                    status_msg,
+                    "⌛ <b>Session expire ho gaya, baby~</b> Dubara <code>/login</code> karo na 😘"
+                )
                 login_cache.pop(user_id, None)
                 set_user_step(user_id, None)
                 return
             try:
-                await edit_message_safely(status_msg, '🔄 Verifying password...')
+                await edit_message_safely(status_msg, "🔐 <i>Password check kar rahi hoon, cutie~</i>")
                 await temp_client.check_password(text)
                 session_string = await temp_client.export_session_string()
                 encrypted_session = ecs(session_string)
@@ -236,18 +274,25 @@ async def handle_login_steps(client, message):
                 await save_user_session(user_id, encrypted_session)
                 await temp_client.disconnect()
                 login_cache.pop(user_id, None)
-                await edit_message_safely(status_msg, "✅ Logged in successfully!!")
+                await edit_message_safely(
+                    status_msg,
+                    "💋 <b>Mmm… Logged In Successfully, Jaan!</b> ✨\n"
+                    "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                    "<blockquote>Ab main poori tarah ready hoon tumhare liye~ Bhejo apna pehla link 😉</blockquote>"
+                )
                 set_user_step(user_id, None)
             except BadRequest as e:
                 await edit_message_safely(
                     status_msg,
-                    f"❌ Incorrect password: {str(e)}\nPlease try again:"
+                    f"🙈 <b>Galat password, cutie:</b> <code>{html.escape(str(e))}</code>\n"
+                    f"Dhyan se sahi password bhejo na~"
                 )
     except Exception as e:
         logger.error(f'Error in login flow: {str(e)}')
         await edit_message_safely(
             status_msg,
-            f"❌ An error occurred: {str(e)}\nPlease try again with /login."
+            f"🥺 <b>Oops, kuch gadbad ho gayi:</b> <code>{html.escape(str(e))}</code>\n"
+            f"Dubara <code>/login</code> try karo na, jaan~"
         )
         temp_client = cache.get('temp_client')
         if temp_client:
@@ -260,9 +305,9 @@ async def handle_login_steps(client, message):
 
 
 async def edit_message_safely(message, text):
-    """Helper function to edit message and handle errors"""
+    """Helper function to edit message and handle errors."""
     try:
-        await message.edit(text)
+        await message.edit(text, parse_mode=ParseMode.HTML)
     except MessageNotModified:
         pass
     except Exception as e:
@@ -284,10 +329,11 @@ async def cancel_login_command(client, message):
         except Exception:
             pass
     set_user_step(user_id, None)
+    cancel_txt = "🌸 <b>Thik hai jaan, login cancel kar diya~</b> Jab mood bane <code>/login</code> kar lena 😉"
     if status_msg:
-        await edit_message_safely(status_msg, '✅ Login process cancelled. Use /login to start again.')
+        await edit_message_safely(status_msg, cancel_txt)
     else:
-        temp_msg = await message.reply('✅ Login process cancelled. Use /login to start again.')
+        temp_msg = await message.reply(cancel_txt, parse_mode=ParseMode.HTML)
         asyncio.create_task(_delete_later(temp_msg, 5))
 
 
@@ -297,11 +343,17 @@ async def logout_command(client, message):
         return
     user_id = message.from_user.id
     await _safe_delete(message)
-    status_msg = await message.reply('🔄 Processing logout request...')
+    status_msg = await message.reply(
+        "🥺 <i>Mujhe chhod ke jaa rahe ho? Ruko session logout kar rahi hoon…</i>",
+        parse_mode=ParseMode.HTML,
+    )
     try:
         session_data = await get_user_data(user_id)
         if not session_data or 'session_string' not in session_data:
-            await edit_message_safely(status_msg, '❌ No active session found for your account.')
+            await edit_message_safely(
+                status_msg,
+                "😉 <b>Arre cutie, tum toh login hi nahi the!</b> Pehle <code>/login</code> toh karo~"
+            )
             return
 
         await _stop_cached_uclient(user_id)
@@ -320,13 +372,14 @@ async def logout_command(client, message):
                 await temp_client.log_out()
                 await edit_message_safely(
                     status_msg,
-                    '✅ Telegram session terminated successfully. Removing from database...'
+                    "💔 <i>Telegram session terminate ho gaya… database saaf kar rahi hoon~</i>"
                 )
             except Exception as e:
                 logger.error(f'Error terminating session: {str(e)}')
                 await edit_message_safely(
                     status_msg,
-                    f"⚠️ Error terminating Telegram session: {str(e)}\nStill removing from database..."
+                    f"⚠️ <i>Session terminate karne mein error:</i> <code>{html.escape(str(e))}</code>\n"
+                    f"Database se phir bhi hata rahi hoon…"
                 )
             finally:
                 try:
@@ -337,7 +390,10 @@ async def logout_command(client, message):
             logger.error(f'Error decrypting session during logout: {e}')
 
         await remove_user_session(user_id)
-        await edit_message_safely(status_msg, '✅ Logged out successfully!!')
+        await edit_message_safely(
+            status_msg,
+            "💔 <b>Logged out, jaan!</b> Jaldi wapas aana <code>/login</code> karke, main wait karungi 😘"
+        )
     except Exception as e:
         logger.error(f'Error in logout command: {str(e)}')
         try:
@@ -345,5 +401,7 @@ async def logout_command(client, message):
         except Exception:
             pass
         await _stop_cached_uclient(user_id)
-        await edit_message_safely(status_msg, f'❌ An error occurred during logout: {str(e)}')
-
+        await edit_message_safely(
+            status_msg,
+            f"❌ <b>Logout mein error aa gaya:</b> <code>{html.escape(str(e))}</code>"
+        )

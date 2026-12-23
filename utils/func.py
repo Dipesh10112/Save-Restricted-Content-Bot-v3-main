@@ -32,11 +32,18 @@ verify_tokens_collection = db["verify_tokens"]
 start_photos_collection = db["start_photos"]
 
 START_CAPTION = (
-    "Hey there! 👋 Ready to see what I can do?\n\n"
-    "✨ 𝐈 𝐜𝐚𝐧 𝐬𝐚𝐯𝐞 𝐫𝐞𝐬𝐭𝐫𝐢𝐜𝐭𝐞𝐝 𝐩𝐨𝐬𝐭𝐬 𝐟𝐫𝐨𝐦 𝐜𝐡𝐚𝐧𝐧𝐞𝐥𝐬 & 𝐠𝐫𝐨𝐮𝐩𝐬, "
-    "𝐚𝐧𝐝 𝐝𝐨𝐰𝐧𝐥𝐨𝐚𝐝 𝐯𝐢𝐝𝐞𝐨𝐬/𝐚𝐮𝐝𝐢𝐨 𝐟𝐫𝐨𝐦 𝐘𝐓, 𝐈𝐧𝐬𝐭𝐚, 𝐚𝐧𝐝 𝐨𝐭𝐡𝐞𝐫 𝐬𝐨𝐜𝐢𝐚𝐥 𝐩𝐥𝐚𝐭𝐟𝐨𝐫𝐦𝐬.\n"
-    "✨ 𝐉𝐮𝐬𝐭 𝐝𝐫𝐨𝐩 𝐚 𝐩𝐮𝐛𝐥𝐢𝐜 𝐩𝐨𝐬𝐭 𝐥𝐢𝐧𝐤 𝐭𝐨 𝐬𝐭𝐚𝐫𝐭. "
-    "𝐅𝐨𝐫 𝐩𝐫𝐢𝐯𝐚𝐭𝐞 𝐜𝐡𝐚𝐧𝐧𝐞𝐥𝐬, 𝐮𝐬𝐞 /login. 𝐍𝐞𝐞𝐝 𝐚 𝐡𝐚𝐧𝐝? 𝐓𝐲𝐩𝐞 /help."
+    "🌸 <b>LEO EXTRACTOR 💋</b>\n"
+    "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+    "<i>Hey Handsome~ aaj phir meri yaad aa gayi?</i> 😉\n\n"
+    "<blockquote>"
+    "✨ Main tumhari sweet si personal extractor hoon — "
+    "public/private channels ke restricted posts aur YT, Insta, FB ki videos &amp; audio "
+    "chupke se sirf tumhare liye laa sakti hoon~ 😘"
+    "</blockquote>\n\n"
+    "🌹 <b>Kaise shuru karein, jaan?</b>\n"
+    "• Public post link bhejo aur mera jaadu dekho ✨\n"
+    "• Private channels ke liye <code>/login</code> karke mere kareeb aao 🔑\n"
+    "• Kuch samajh na aaye toh <code>/help</code> dabao, main hoon na 💌"
 )
 
 
@@ -458,12 +465,36 @@ async def get_bot_settings(force_refresh: bool = False) -> dict:
         except (TypeError, ValueError):
             return default
 
+    def _safe_float(val, default):
+        try:
+            return float(val)
+        except (TypeError, ValueError):
+            return default
+
+    def _safe_bool(val, default):
+        if isinstance(val, bool):
+            return val
+        if isinstance(val, str):
+            return val.strip().lower() in {"1", "true", "yes", "on"}
+        return default if val is None else bool(val)
+
+    d = doc or {}
     result = {
-        "join_link": str((doc or {}).get("join_link") or "").strip(),
-        "admin_contact": str((doc or {}).get("admin_contact") or "").strip(),
-        "tutorial_video": str((doc or {}).get("tutorial_video") or "").strip(),
-        "freemium_limit": max(0, _safe_int((doc or {}).get("freemium_limit"), 0)),
-        "premium_limit": max(1, _safe_int((doc or {}).get("premium_limit"), 500)),
+        "join_link": str(d.get("join_link") or "").strip(),
+        "admin_contact": str(d.get("admin_contact") or "").strip(),
+        "tutorial_video": str(d.get("tutorial_video") or "").strip(),
+        # Freemium (shortener-verified / free) controls
+        "freemium_limit": max(0, _safe_int(d.get("freemium_limit"), 0)),
+        "freemium_delay": max(0.0, min(300.0, _safe_float(d.get("freemium_delay"), 10.0))),
+        "freemium_fast": _safe_bool(d.get("freemium_fast"), False),
+        "freemium_workers": max(1, min(16, _safe_int(d.get("freemium_workers"), 1))),
+        "freemium_ytdl": _safe_bool(d.get("freemium_ytdl"), True),
+        # Premium (owner-added / owner) controls
+        "premium_limit": max(1, _safe_int(d.get("premium_limit"), 500)),
+        "premium_delay": max(0.0, min(300.0, _safe_float(d.get("premium_delay"), 0.5))),
+        "premium_fast": _safe_bool(d.get("premium_fast"), True),
+        "premium_workers": max(1, min(16, _safe_int(d.get("premium_workers"), 8))),
+        "premium_ytdl": _safe_bool(d.get("premium_ytdl"), True),
     }
     _bot_settings_cache = dict(result)
     return result
@@ -480,6 +511,15 @@ async def update_bot_settings(**fields) -> dict:
         updates["freemium_limit"] = max(0, int(fields["freemium_limit"]))
     if "premium_limit" in fields and fields["premium_limit"] is not None:
         updates["premium_limit"] = max(1, int(fields["premium_limit"]))
+    for key in ("freemium_delay", "premium_delay"):
+        if key in fields and fields[key] is not None:
+            updates[key] = max(0.0, min(300.0, float(fields[key])))
+    for key in ("freemium_workers", "premium_workers"):
+        if key in fields and fields[key] is not None:
+            updates[key] = max(1, min(16, int(fields[key])))
+    for key in ("freemium_fast", "premium_fast", "freemium_ytdl", "premium_ytdl"):
+        if key in fields and fields[key] is not None:
+            updates[key] = bool(fields[key])
     if updates:
         updates["updated_at"] = utc_now()
         await settings_collection.update_one({"_id": "bot_settings"}, {"$set": updates}, upsert=True)

@@ -3,133 +3,270 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>LEO EXTRACTOR - Bot is Live</title>
+    <title>LEO EXTRACTOR 💋 — Online &amp; Waiting</title>
     <style>
-        /* Basic reset */
         * {
             margin: 0;
             padding: 0;
             box-sizing: border-box;
         }
 
+        :root {
+            --bg-deep: #12040f;
+            --bg-mid: #280a22;
+            --rose: #ff3385;
+            --coral: #ff6b6b;
+            --gold: #ffd166;
+            --mint: #2de2a6;
+            --glass: rgba(255, 255, 255, 0.06);
+            --glass-border: rgba(255, 133, 186, 0.28);
+            --text-main: #fff5fa;
+            --text-soft: #f3c4da;
+        }
+
         body, html {
-            height: 100%;
-            font-family: 'Courier New', Courier, monospace;
-            background: black;
-            color: white;
+            min-height: 100%;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background: radial-gradient(circle at 15% 20%, #3d0f32 0%, transparent 45%),
+                        radial-gradient(circle at 85% 80%, #46122c 0%, transparent 50%),
+                        linear-gradient(145deg, var(--bg-deep) 0%, var(--bg-mid) 55%, #0c030a 100%);
+            color: var(--text-main);
             display: flex;
             justify-content: center;
             align-items: center;
-            overflow: hidden;
+            padding: 24px;
+            overflow-x: hidden;
         }
 
-        /* Main content container */
-        .container {
-            text-align: center;
+        .orb {
+            position: fixed;
+            border-radius: 50%;
+            filter: blur(70px);
+            opacity: 0.45;
+            pointer-events: none;
+            z-index: 0;
+            animation: floatOrb 9s ease-in-out infinite alternate;
+        }
+
+        .orb-1 {
+            width: 300px;
+            height: 300px;
+            background: #ff2e7e;
+            top: -80px;
+            left: -60px;
+        }
+
+        .orb-2 {
+            width: 340px;
+            height: 340px;
+            background: #ff758f;
+            bottom: -100px;
+            right: -60px;
+            animation-delay: -4s;
+        }
+
+        @keyframes floatOrb {
+            0% { transform: translate(0, 0) scale(1); }
+            100% { transform: translate(24px, -22px) scale(1.1); }
+        }
+
+        .card {
+            position: relative;
             z-index: 1;
+            width: 100%;
+            max-width: 500px;
+            padding: 42px 34px 36px;
+            text-align: center;
+            background: var(--glass);
+            border: 1px solid var(--glass-border);
+            border-radius: 28px;
+            backdrop-filter: blur(22px);
+            -webkit-backdrop-filter: blur(22px);
+            box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55),
+                        inset 0 1px 0 rgba(255, 255, 255, 0.14);
         }
 
-        /* Animating text appearance */
-        @keyframes glitch {
-            0% {
-                text-shadow: 2px 2px #00ff00, -2px -2px #00ff00;
-            }
-            20% {
-                text-shadow: 2px -2px #ff00ff, -2px 2px #00ff00;
-            }
-            40% {
-                text-shadow: -2px 2px #00ff00, 2px -2px #ff00ff;
-            }
-            60% {
-                text-shadow: 2px 2px #ff00ff, -2px -2px #00ff00;
-            }
-            80% {
-                text-shadow: -2px -2px #ff00ff, 2px 2px #00ff00;
-            }
-            100% {
-                text-shadow: 2px 2px #00ff00, -2px -2px #00ff00;
-            }
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 7px 16px;
+            margin-bottom: 22px;
+            border-radius: 999px;
+            background: rgba(45, 226, 166, 0.12);
+            border: 1px solid rgba(45, 226, 166, 0.35);
+            color: var(--mint);
+            font-size: 0.85rem;
+            font-weight: 600;
+            letter-spacing: 0.4px;
         }
 
-        /* Styling for the welcome text */
-        .team-spy {
-            font-size: 3rem;
-            font-weight: bold;
-            text-transform: uppercase;
-            letter-spacing: 5px;
-            background: linear-gradient(90deg, #ff6a00, #ee0979, #8e44ad, #3498db, #f4d03f);
-            background-size: 300%;
+        .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: var(--mint);
+            box-shadow: 0 0 10px var(--mint);
+            animation: pulse 1.6s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.35); opacity: 0.65; }
+        }
+
+        .brand {
+            font-size: 2.35rem;
+            font-weight: 800;
+            letter-spacing: 1.5px;
+            background: linear-gradient(120deg, #ff7eb3 0%, #ff3385 45%, #ffd166 100%);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
-            text-shadow: 0 0 20px rgba(255, 255, 255, 0.6);
-            animation: glitch 1.5s infinite;
+            margin-bottom: 10px;
         }
 
-        .bot-status {
-            margin-top: 15px;
-            font-size: 1.2rem;
-            font-weight: 600;
-            letter-spacing: 2px;
-            color: #00ffab;
-            text-shadow: 0 0 10px #00ffab, 0 0 20px #00ffab;
+        .flirt-line {
+            font-family: Georgia, "Times New Roman", serif;
+            font-style: italic;
+            font-size: 1.15rem;
+            color: #ffe3f0;
+            margin-bottom: 18px;
+        }
+
+        .quote-box {
+            padding: 16px 18px;
+            margin: 0 auto 26px;
+            border-radius: 16px;
+            background: rgba(255, 51, 133, 0.08);
+            border-left: 3px solid var(--rose);
+            color: var(--text-soft);
+            font-size: 0.95rem;
+            line-height: 1.55;
+        }
+
+        .chips {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: center;
+            gap: 8px;
+            margin-bottom: 28px;
+        }
+
+        .chip {
+            font-size: 0.8rem;
+            padding: 6px 12px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.07);
+            border: 1px solid rgba(255, 255, 255, 0.12);
+            color: #ffd6e8;
         }
 
         .actions {
-            margin-top: 20px;
+            display: flex;
+            flex-wrap: wrap;
+            gap: 12px;
+            justify-content: center;
         }
 
         .btn {
-            display: inline-block;
-            padding: 12px 25px;
-            font-size: 1rem;
-            font-weight: 600;
-            color: white;
-            text-transform: uppercase;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            padding: 13px 26px;
+            font-size: 0.95rem;
+            font-weight: 700;
             text-decoration: none;
-            border-radius: 30px;
-            background: linear-gradient(90deg, #6a11cb, #2575fc);
-            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.2);
-            transition: transform 0.3s ease, box-shadow 0.3s ease;
+            border: none;
+            cursor: pointer;
+            border-radius: 14px;
+            transition: transform 0.22s ease, box-shadow 0.22s ease, filter 0.22s ease;
         }
 
-        .btn:hover {
-            transform: translateY(-5px);
-            box-shadow: 0 8px 25px rgba(0, 0, 0, 0.4);
-            background: linear-gradient(90deg, #2575fc, #6a11cb);
+        .btn-rose {
+            color: #ffffff;
+            background: linear-gradient(135deg, #ff2e7e 0%, #ff6b6b 100%);
+            box-shadow: 0 10px 26px rgba(255, 46, 126, 0.42);
         }
 
-        /* Responsive Design */
-        @media (max-width: 768px) {
-            .team-spy {
-                font-size: 2.5rem;
-            }
-
-            .bot-status {
-                font-size: 1rem;
-            }
-
-            .btn {
-                padding: 10px 20px;
-                font-size: 0.9rem;
-            }
+        .btn-rose:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 14px 32px rgba(255, 46, 126, 0.6);
+            filter: brightness(1.06);
         }
 
-        @media (min-width: 1200px) {
-            .team-spy {
-                font-size: 4rem;
-            }
+        .btn-mint {
+            color: #072219;
+            background: linear-gradient(135deg, #2de2a6 0%, #5eead4 100%);
+            box-shadow: 0 10px 24px rgba(45, 226, 166, 0.28);
+        }
+
+        .btn-mint:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 14px 30px rgba(45, 226, 166, 0.45);
+        }
+
+        .ping-msg {
+            margin-top: 16px;
+            min-height: 20px;
+            font-size: 0.85rem;
+            color: var(--mint);
+        }
+
+        @media (max-width: 480px) {
+            .card { padding: 32px 20px 28px; }
+            .brand { font-size: 1.9rem; }
+            .btn { width: 100%; }
         }
     </style>
 </head>
 <body>
-    <!-- Main Content -->
-    <div class="container">
-        <div class="team-spy">LEO EXTRACTOR</div>
-        <div class="bot-status">⚡ Bot is Live ⚡</div>
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+
+    <main class="card">
+        <div class="badge">
+            <span class="dot"></span>
+            <span>Online &amp; Waiting Just For You</span>
+        </div>
+
+        <h1 class="brand">LEO EXTRACTOR 💋</h1>
+        <p class="flirt-line">"Hey handsome~ aaj phir meri yaad aa gayi?" 😉</p>
+
+        <div class="quote-box">
+            Restricted channels ke posts hon ya YT/Insta videos — sab chupke se sirf tumhare liye laa sakti hoon, jaan~ ✨
+        </div>
+
+        <div class="chips">
+            <span class="chip">🌸 Flirty Persona</span>
+            <span class="chip">🎨 Colored Buttons</span>
+            <span class="chip">⚡ Turbo Extraction</span>
+        </div>
 
         <div class="actions">
-            <a href="https://telegram.org" class="btn">Telegram</a>
+            <a href="https://telegram.org" class="btn btn-rose" target="_blank" rel="noopener">
+                💌 Open Telegram
+            </a>
+            <button type="button" class="btn btn-mint" id="pingBtn">
+                💖 Check Heartbeat
+            </button>
         </div>
-    </div>
+        <div class="ping-msg" id="pingMsg"></div>
+    </main>
+
+    <script>
+        document.getElementById("pingBtn").addEventListener("click", async () => {
+            const out = document.getElementById("pingMsg");
+            out.textContent = "💫 Checking...";
+            try {
+                const res = await fetch("/health");
+                out.textContent = res.ok
+                    ? "💖 Heartbeat OK — Main bilkul ready hoon tumhare liye, cutie~"
+                    : "🥺 Server thoda nakhre kar raha hai (" + res.status + ")";
+            } catch {
+                out.textContent = "🥺 Connection check nahi ho paaya, jaan~";
+            }
+        });
+    </script>
 </body>
 </html>

@@ -1,5 +1,5 @@
-# Copyright (c) 2025 devgagan : https://github.com/devgaganin.  
-# Licensed under the GNU General Public License v3.0.  
+# Copyright (c) 2025 devgagan : https://github.com/devgaganin.
+# Licensed under the GNU General Public License v3.0.
 # See LICENSE file in the repository root for full license text.
 
 import os
@@ -8,8 +8,9 @@ import time
 import asyncio
 import json
 from typing import Dict, Any, Optional
-from pyrogram import Client, filters
+from pyrogram import Client, filters, raw
 from config import API_ID, API_HASH
+from utils.fast_transfer import MIN_PARALLEL_SIZE, fast_download_media, fast_send_media
 from utils.func import get_bot_settings, get_user_data, screenshot, thumbnail, get_video_metadata
 from utils.func import get_shortener_config, get_user_access_tier, get_user_data_key, process_text_with_rules, E
 from shared_client import app as X
@@ -180,12 +181,13 @@ async def get_msg(c, u, i, d, lt, fast_mode: bool = False):
         return None
 
 
-async def get_ubot(uid, fast_mode: bool = False):
+async def get_ubot(uid, fast_mode: bool = False, workers: int = 8):
     bt = await get_user_data_key(uid, "bot_token", None)
     if not bt:
         return None
+    cache_cfg = (bool(fast_mode), int(workers))
     if uid in UB:
-        if UB_FAST.get(uid) == fast_mode:
+        if UB_FAST.get(uid) == cache_cfg:
             return UB.get(uid)
         old_bot = UB.pop(uid, None)
         UB_FAST.pop(uid, None)
@@ -197,24 +199,25 @@ async def get_ubot(uid, fast_mode: bool = False):
     try:
         kwargs = {"bot_token": bt, "api_id": API_ID, "api_hash": API_HASH}
         if fast_mode:
-            kwargs["workers"] = 8
-            kwargs["max_concurrent_transmissions"] = 4
+            kwargs["workers"] = max(4, min(16, int(workers)))
+            kwargs["max_concurrent_transmissions"] = max(2, min(8, int(workers)))
         bot = Client(f"user_{uid}", **kwargs)
         await bot.start()
         UB[uid] = bot
-        UB_FAST[uid] = fast_mode
+        UB_FAST[uid] = cache_cfg
         return bot
     except Exception as e:
         print(f"Error starting bot for user {uid}: {e}")
         return None
 
 
-async def get_uclient(uid, fast_mode: bool = False):
+async def get_uclient(uid, fast_mode: bool = False, workers: int = 8):
     ud = await get_user_data(uid)
     ubot = UB.get(uid)
     cl = UC.get(uid)
+    cache_cfg = (bool(fast_mode), int(workers))
     if cl:
-        if UC_FAST.get(uid) == fast_mode:
+        if UC_FAST.get(uid) == cache_cfg:
             return cl
         old_cl = UC.pop(uid, None)
         UC_FAST.pop(uid, None)
@@ -236,13 +239,13 @@ async def get_uclient(uid, fast_mode: bool = False):
                 "session_string": ss,
             }
             if fast_mode:
-                kwargs["workers"] = 8
-                kwargs["max_concurrent_transmissions"] = 4
+                kwargs["workers"] = max(4, min(16, int(workers)))
+                kwargs["max_concurrent_transmissions"] = max(2, min(8, int(workers)))
             gg = Client(f'{uid}_client', **kwargs)
             await gg.start()
             await upd_dlg(gg)
             UC[uid] = gg
-            UC_FAST[uid] = fast_mode
+            UC_FAST[uid] = cache_cfg
             return gg
         except Exception as e:
             print(f'User client error: {e}')
@@ -273,25 +276,25 @@ async def prog(c, t, C, h, m, st, action="Processing", fast_mode=False):
         c_mb = c / (1024 * 1024)
         t_mb = t / (1024 * 1024)
         filled = max(0, min(10, int(p / 10)))
-        bar = '▰' * filled + '▱' * (10 - filled)
+        bar = '💖' * filled + '🤍' * (10 - filled)
         elapsed = max(now - st, 0.001)
         speed = c / elapsed / (1024 * 1024)
         remaining_bytes = max(0, t - c)
         eta_sec = remaining_bytes / (speed * 1024 * 1024) if speed > 0 else 0
         eta = time.strftime('%M:%S', time.gmtime(eta_sec))
-        badge = " • Turbo" if fast_mode else ""
+        badge = " • Turbo 💋" if fast_mode else " 💋"
         try:
             await C.edit_message_text(
                 h,
                 m,
-                f"⚡ **LEO EXTRACTOR**{badge}\n"
-                f"━━━━━━━━━━━━━━━━━━\n"
+                f"🌸 **LEO EXTRACTOR**{badge}\n"
+                f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
                 f"{action}\n"
-                f"`{bar}` **{p:.1f}%**\n\n"
+                f"{bar} **{p:.1f}%**\n\n"
                 f"📦 **Size:** `{c_mb:.2f} MB / {t_mb:.2f} MB`\n"
                 f"🚀 **Speed:** `{speed:.2f} MB/s`\n"
                 f"⏱ **ETA:** `{eta}`\n"
-                f"━━━━━━━━━━━━━━━━━━"
+                f"> __Bas tumhare liye jaldi laa rahi hoon, jaan~__ 😘"
             )
         except Exception:
             pass
@@ -353,7 +356,7 @@ def _build_download_name(m) -> str:
     return f"file_{ts}"
 
 
-async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False):
+async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: int = 8):
     d = int(d)
     f = None
     temp_thumb = None
@@ -381,25 +384,35 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False):
             if lt == 'public' and not emp.get(i, False):
                 sent_ok = await send_direct(c, m, tcid, ft, rtmid)
                 if sent_ok:
-                    return 'Sent directly.'
+                    return 'Sent directly 💋'
 
             if m.sticker:
                 await c.send_sticker(tcid, m.sticker.file_id, reply_to_message_id=rtmid)
-                return 'Sent.'
+                return 'Sent 💋'
 
             st = time.time()
-            p = await c.send_message(d, '⬇️ Preparing download...')
+            p = await c.send_message(d, '🌸 __Pyaar se download ki taiyaari kar rahi hoon, jaan~__')
 
             c_name = _build_download_name(m)
-            f = await u.download_media(
-                m,
-                file_name=c_name,
-                progress=prog,
-                progress_args=(c, d, p.id, st, "⬇️ **Downloading...**", fast_mode),
-            )
+            if fast_mode:
+                f = await fast_download_media(
+                    u,
+                    m,
+                    file_name=c_name,
+                    progress=prog,
+                    progress_args=(c, d, p.id, st, "⬇️ **Chupke se laa rahi hoon…**", True),
+                    workers=workers,
+                )
+            else:
+                f = await u.download_media(
+                    m,
+                    file_name=c_name,
+                    progress=prog,
+                    progress_args=(c, d, p.id, st, "⬇️ **Chupke se laa rahi hoon…**", False),
+                )
 
             if not f:
-                await c.edit_message_text(d, p.id, '❌ Failed.')
+                await c.edit_message_text(d, p.id, '🥺 **Aww jaan, download fail ho gaya~**')
                 return 'Failed.'
 
             if (
@@ -408,34 +421,60 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False):
                 (m.document and m.document.file_name)
             ):
                 if not fast_mode:
-                    await c.edit_message_text(d, p.id, 'Renaming...')
+                    await c.edit_message_text(d, p.id, '✨ __Tumhare hisaab se rename kar rahi hoon, cutie~__')
                 f = await rename_file(f, d, p)
 
-            fsize_gb = os.path.getsize(f) / (1024 * 1024 * 1024)
+            fsize_bytes = os.path.getsize(f)
+            fsize_gb = fsize_bytes / (1024 * 1024 * 1024)
             file_ext = os.path.splitext(f)[1].lower()
             th = thumbnail(d)
 
             if fsize_gb > 2:
-                await c.edit_message_text(d, p.id, 'File is larger than 2GB (not supported).')
+                await c.edit_message_text(d, p.id, '🙈 **Uff jaan! File 2GB se badi hai — yeh thodi zyada heavy hai baby~**')
                 return 'Failed.'
 
-            await c.edit_message_text(d, p.id, '⬆️ Preparing upload...')
+            await c.edit_message_text(d, p.id, '💋 __Bas ab tumhe bhejne ke liye ready kar rahi hoon~__')
             st = time.time()
-            up_args = (c, d, p.id, st, "⬆️ **Uploading...**", fast_mode)
+            up_args = (c, d, p.id, st, "⬆️ **Tumhare paas bhej rahi hoon…**", fast_mode)
 
             try:
-                if m.video or (m.document and file_ext in VIDEO_EXTENSIONS):
+                is_video = bool(m.video or (m.document and file_ext in VIDEO_EXTENSIONS))
+                is_audio = bool(m.audio or (m.document and file_ext in AUDIO_EXTENSIONS))
+                use_parallel_up = fast_mode and fsize_bytes >= MIN_PARALLEL_SIZE and not m.photo
+
+                if is_video:
                     mtd = await get_video_metadata(f)
                     dur, h, w = mtd['duration'], mtd['height'], mtd['width']
                     vid_thumb = th or await screenshot(f, dur, d)
                     if vid_thumb and vid_thumb != f"{d}.jpg":
                         temp_thumb = vid_thumb
-                    await c.send_video(
-                        tcid, video=f, caption=ft,
-                        thumb=vid_thumb, width=w, height=h, duration=dur,
-                        progress=prog, progress_args=up_args,
-                        reply_to_message_id=rtmid
-                    )
+                    sent_fast = False
+                    if use_parallel_up:
+                        try:
+                            await fast_send_media(
+                                c, tcid, f, caption=ft, thumb=vid_thumb,
+                                attributes=[
+                                    raw.types.DocumentAttributeVideo(
+                                        duration=int(dur or 1),
+                                        w=int(w or 1),
+                                        h=int(h or 1),
+                                        supports_streaming=True,
+                                    )
+                                ],
+                                reply_to_message_id=rtmid,
+                                progress=prog, progress_args=up_args,
+                                workers=workers,
+                            )
+                            sent_fast = True
+                        except Exception as fe:
+                            print(f"Parallel video upload fallback: {fe}", flush=True)
+                    if not sent_fast:
+                        await c.send_video(
+                            tcid, video=f, caption=ft,
+                            thumb=vid_thumb, width=w, height=h, duration=dur,
+                            progress=prog, progress_args=up_args,
+                            reply_to_message_id=rtmid
+                        )
                 elif m.video_note:
                     await c.send_video_note(
                         tcid, video_note=f, progress=prog,
@@ -446,12 +485,35 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False):
                         tcid, f, caption=ft, progress=prog,
                         progress_args=up_args, reply_to_message_id=rtmid
                     )
-                elif m.audio or (m.document and file_ext in AUDIO_EXTENSIONS):
-                    await c.send_audio(
-                        tcid, audio=f, caption=ft, thumb=th,
-                        progress=prog, progress_args=up_args,
-                        reply_to_message_id=rtmid
-                    )
+                elif is_audio:
+                    sent_fast = False
+                    if use_parallel_up:
+                        try:
+                            dur = int(getattr(getattr(m, "audio", None), "duration", 0) or 0)
+                            title = getattr(getattr(m, "audio", None), "title", None)
+                            performer = getattr(getattr(m, "audio", None), "performer", None)
+                            await fast_send_media(
+                                c, tcid, f, caption=ft, thumb=th,
+                                attributes=[
+                                    raw.types.DocumentAttributeAudio(
+                                        duration=dur,
+                                        title=title,
+                                        performer=performer,
+                                    )
+                                ],
+                                reply_to_message_id=rtmid,
+                                progress=prog, progress_args=up_args,
+                                workers=workers,
+                            )
+                            sent_fast = True
+                        except Exception as fe:
+                            print(f"Parallel audio upload fallback: {fe}", flush=True)
+                    if not sent_fast:
+                        await c.send_audio(
+                            tcid, audio=f, caption=ft, thumb=th,
+                            progress=prog, progress_args=up_args,
+                            reply_to_message_id=rtmid
+                        )
                 elif m.photo:
                     await c.send_photo(
                         tcid, photo=f, caption=ft,
@@ -459,30 +521,44 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False):
                         reply_to_message_id=rtmid
                     )
                 else:
-                    await c.send_document(
-                        tcid, document=f, caption=ft, thumb=th,
-                        progress=prog, progress_args=up_args,
-                        reply_to_message_id=rtmid
-                    )
+                    sent_fast = False
+                    if use_parallel_up:
+                        try:
+                            await fast_send_media(
+                                c, tcid, f, caption=ft, thumb=th,
+                                reply_to_message_id=rtmid,
+                                progress=prog, progress_args=up_args,
+                                workers=workers,
+                                force_document=True,
+                            )
+                            sent_fast = True
+                        except Exception as fe:
+                            print(f"Parallel document upload fallback: {fe}", flush=True)
+                    if not sent_fast:
+                        await c.send_document(
+                            tcid, document=f, caption=ft, thumb=th,
+                            progress=prog, progress_args=up_args,
+                            reply_to_message_id=rtmid
+                        )
             except Exception as e:
                 try:
-                    await c.edit_message_text(d, p.id, f'Upload failed: {str(e)[:50]}')
+                    await c.edit_message_text(d, p.id, f'🥺 Upload failed: `{str(e)[:50]}`')
                 except Exception:
                     pass
                 return 'Failed.'
 
-            return 'Done.'
+            return 'Done 💋'
 
         elif m.text:
             proc_text = await process_text_with_rules(d, m.text.markdown)
             user_cap = await get_user_data_key(d, 'caption', '')
             ft = f'{proc_text}\n\n{user_cap}' if proc_text and user_cap else (user_cap or proc_text)
             await c.send_message(tcid, text=ft or m.text.markdown, reply_to_message_id=rtmid)
-            return 'Sent.'
+            return 'Sent 💋'
 
         return 'Unsupported message.'
     except Exception as e:
-        return f'Error: {str(e)[:50]}'
+        return f'Error: `{str(e)[:50]}`'
     finally:
         if f and os.path.exists(f):
             try:
@@ -518,27 +594,34 @@ async def process_cmd(c, m):
             await require_verified_or_prompt(c, m)
             return
         if freemium_limit == 0:
-            await m.reply_text("This bot does not provide free services, get a subscription from OWNER.")
+            await m.reply_text(
+                "💔 **Aww Cutie, abhi yeh free service band hai~**\n"
+                "Owner se VIP subscription leke mere paas aao na 😘"
+            )
             return
     elif tier == "freemium" and freemium_limit == 0:
         await m.reply_text(
-            "⚠️ Freemium batch limit is currently 0. Contact admin to increase Freemium Limit or get Premium."
+            "🥺 **Uff Jaan, Freemium batch limit abhi 0 hai~**\n"
+            "Admin se limit badhwao ya VIP leke mujhse poora maza lo 😉"
         )
         return
 
-    pro = await m.reply_text('Doing some checks hold on...')
+    pro = await m.reply_text('💫 __Ek second cutie, tumhari details check kar rahi hoon~__')
 
     if is_user_active(uid):
-        await pro.edit('You have an active task. Use /stop to cancel it.')
+        await pro.edit('😉 **Itni jaldi kya hai, jaan?** Tumhara ek kaam pehle se chal raha hai! Roko toh `/stop` dabao~')
         return
 
     ubot = await get_ubot(uid)
     if not ubot:
-        await pro.edit('Add your bot with /setbot first.')
+        await pro.edit('🙈 **Arre handsome!** Pehle `/setbot` se apna custom bot token toh add karo na~ 💋')
         return
 
     Z[uid] = {'step': 'start' if cmd == 'batch' else 'start_single'}
-    await pro.edit(f'Send {"start link..." if cmd == "batch" else "link you want to process"}.')
+    await pro.edit(
+        f"💋 **Chalo Shuru Karein, Cutie~**\n"
+        f"{'Apni starting post ka link bhejo na, baby… ✨' if cmd == 'batch' else 'Kaunsa link nikaalna hai? Bhejo mujhe, jaan… ✨'}"
+    )
 
 
 @X.on_message(filters.command(['cancel', 'stop']) & filters.private)
@@ -550,20 +633,23 @@ async def cancel_cmd(c, m):
 
     if is_user_active(uid):
         if await request_batch_cancel(uid):
-            await m.reply_text('Cancellation requested. The current batch will stop after the current download completes.')
+            await m.reply_text(
+                "🛑 **Thik hai jaan, rok rahi hoon~**\n"
+                "Abhi jo download chal raha hai woh complete hote hi batch ruk jayega 😘"
+            )
         else:
-            await m.reply_text('Failed to request cancellation. Please try again.')
+            await m.reply_text('🥺 Cancel request nahi ho paayi, ek baar phir try karo na~')
         return
 
     if uid in Z:
         Z.pop(uid, None)
-        await m.reply_text('✅ Pending batch/single operation cancelled.')
+        await m.reply_text('🌸 **Cancelled, cutie~** Jab phir mann kare tab bula lena 😉')
         return
 
     if cmd == 'cancel' and uid in settings_convs:
         return
 
-    await m.reply_text('No active batch process found.')
+    await m.reply_text('😉 **Arre jaan, koi active batch chal hi nahi raha abhi~**')
 
 
 @X.on_message(
@@ -577,100 +663,105 @@ async def text_handler(c, m):
         return
     s = Z[uid].get('step')
     tier = await get_user_access_tier(uid)
-    fast_mode = tier in ("owner", "premium")
-    x = await get_ubot(uid, fast_mode=fast_mode)
+    is_prem = tier in ("owner", "premium")
+    tier_key = "premium" if is_prem else "freemium"
+    settings = await get_bot_settings()
+    fast_mode = bool(settings.get(f"{tier_key}_fast", is_prem))
+    workers = int(settings.get(f"{tier_key}_workers", 8 if is_prem else 1))
+    x = await get_ubot(uid, fast_mode=fast_mode, workers=workers)
     if not x:
-        await m.reply_text("Add your bot with `/setbot token` first.")
+        await m.reply_text("🙈 **Cutie!** Pehle `/setbot token` se apna bot toh add karo na~")
         Z.pop(uid, None)
         return
 
     if s == 'start':
         i, d, lt = E(m.text)
         if not i or not d:
-            await m.reply_text('Invalid link format.')
+            await m.reply_text('🙈 **Oops jaan!** Yeh link sahi format mein nahi lag raha~ Sahi Telegram link bhejo na!')
             Z.pop(uid, None)
             return
         Z[uid].update({'step': 'count', 'cid': i, 'sid': d, 'lt': lt})
-        await m.reply_text('How many messages?')
+        await m.reply_text('💋 **Kitne messages chahiye tumhe, handsome?** Number bhejo na~ 😉')
 
     elif s == 'start_single':
         i, d, lt = E(m.text)
         if not i or not d:
-            await m.reply_text('Invalid link format.')
+            await m.reply_text('🙈 **Oops jaan!** Yeh link sahi format mein nahi lag raha~')
             Z.pop(uid, None)
             return
 
         Z[uid].update({'step': 'process_single', 'cid': i, 'sid': d, 'lt': lt})
-        pt = await m.reply_text('Processing...')
+        pt = await m.reply_text('💫 __Ek pal ruko cutie, chupke se nikaal rahi hoon…__ 💋')
 
         ubot = UB.get(uid)
         if not ubot:
-            await pt.edit('Add bot with /setbot first.')
+            await pt.edit('🙈 Pehle `/setbot` se apna bot add karo, jaan~')
             Z.pop(uid, None)
             return
 
-        uc = await get_uclient(uid, fast_mode=fast_mode)
+        uc = await get_uclient(uid, fast_mode=fast_mode, workers=workers)
         if not uc:
-            await pt.edit('Cannot proceed without user client. Use /login first.')
+            await pt.edit('🔑 **Mere kareeb aao pehle!** Private content ke liye `/login` karo na, baby~')
             Z.pop(uid, None)
             return
 
         if is_user_active(uid):
-            await pt.edit('Active task exists. Use /stop first.')
+            await pt.edit('😉 Pehle se ek kaam chal raha hai, `/stop` karke ruko ya wait karo na~')
             Z.pop(uid, None)
             return
 
         try:
             msg = await get_msg(ubot, uc, i, d, lt, fast_mode=fast_mode)
             if msg:
-                res = await process_msg(ubot, uc, msg, m.chat.id, lt, uid, i, fast_mode=fast_mode)
-                await pt.edit(f'1/1: {res}')
+                res = await process_msg(
+                    ubot, uc, msg, m.chat.id, lt, uid, i, fast_mode=fast_mode, workers=workers
+                )
+                await pt.edit(f'✨ **1/1:** {res}')
             else:
-                await pt.edit('Message not found.')
+                await pt.edit('🥺 **Aww jaan, yeh message toh mila hi nahi~**')
         except Exception as e:
-            await pt.edit(f'Error: {str(e)[:50]}')
+            await pt.edit(f'🥺 **Error aa gaya, baby:** `{str(e)[:50]}`')
         finally:
             Z.pop(uid, None)
 
     elif s == 'count':
         if not m.text.strip().isdigit():
-            await m.reply_text('Enter a valid number.')
+            await m.reply_text('🙈 **Arre cutie, koi valid number toh bhejo na~**')
             return
 
         count = int(m.text.strip())
         if count <= 0:
-            await m.reply_text('Enter a number greater than 0.')
+            await m.reply_text('😉 **0 se bada number bhejo na, jaan~**')
             return
 
-        settings = await get_bot_settings()
-        maxlimit = (
-            settings.get("premium_limit", 500)
-            if fast_mode
-            else settings.get("freemium_limit", 0)
-        )
+        maxlimit = int(settings.get(f"{tier_key}_limit", 500 if is_prem else 0))
         if count > maxlimit:
-            tier_label = "Premium" if fast_mode else "Freemium"
-            await m.reply_text(f'Maximum {tier_label} limit is {maxlimit}.')
+            tier_label = "Premium" if is_prem else "Freemium"
+            await m.reply_text(f'🙈 **Itni bechaini?** Tumhari {tier_label} limit sirf `{maxlimit}` hai, cutie~')
             return
 
         Z[uid].update({'step': 'process', 'did': m.chat.id, 'num': count})
         i, start_id, n, lt = Z[uid]['cid'], Z[uid]['sid'], Z[uid]['num'], Z[uid]['lt']
         success = 0
         cancelled = False
-        batch_delay = 1.5 if fast_mode else 10
-        mode_badge = "⚡ Turbo" if fast_mode else "Freemium"
+        batch_delay = float(settings.get(f"{tier_key}_delay", 0.5 if is_prem else 10.0))
+        mode_badge = f"⚡ Turbo ({workers}x)" if fast_mode else ("Premium 💎" if is_prem else "Freemium 🌸")
 
-        pt = await m.reply_text(f'⚡ **LEO EXTRACTOR** ({mode_badge})\nStarting batch of `{n}` messages...')
-        uc = await get_uclient(uid, fast_mode=fast_mode)
+        pt = await m.reply_text(
+            f'🌸 **LEO EXTRACTOR** • `{mode_badge}`\n'
+            f'┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n'
+            f'💋 __Chalo jaan, `{n}` messages ki pyaari si batch shuru kar rahi hoon…__'
+        )
+        uc = await get_uclient(uid, fast_mode=fast_mode, workers=workers)
         ubot = UB.get(uid)
 
         if not uc or not ubot:
-            await pt.edit('Missing client setup. Use /login and /setbot first.')
+            await pt.edit('🔑 **Cutie, setup adhoora hai!** Pehle `/login` aur `/setbot` dono kar lo na~')
             Z.pop(uid, None)
             return
 
         if is_user_active(uid):
-            await pt.edit('Active task exists.')
+            await pt.edit('😉 Ek task pehle se chal raha hai, jaan~')
             Z.pop(uid, None)
             return
 
@@ -687,18 +778,19 @@ async def text_handler(c, m):
                 if should_cancel(uid):
                     cancelled = True
                     await pt.edit(
-                        f'🛑 **Batch Cancelled** ({mode_badge})\n'
-                        f'Progress: `{j}/{n}`  •  ✅ Success: `{success}`'
+                        f'🛑 **Batch Rok Diya, Jaan~** (`{mode_badge}`)\n'
+                        f'┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n'
+                        f'📦 **Progress:** `{j}/{n}`  •  💖 **Saved:** `{success}`'
                     )
                     break
 
                 await update_batch_progress(uid, j + 1, success)
                 try:
                     await pt.edit(
-                        f'⚡ **LEO EXTRACTOR** ({mode_badge})\n'
-                        f'━━━━━━━━━━━━━━━━━━\n'
-                        f'📦 **Batch:** `{j + 1}/{n}`  •  ✅ **Saved:** `{success}`\n'
-                        f'━━━━━━━━━━━━━━━━━━'
+                        f'🌸 **LEO EXTRACTOR** • `{mode_badge}`\n'
+                        f'┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n'
+                        f'📦 **Batch:** `{j + 1}/{n}`  •  💖 **Saved:** `{success}`\n'
+                        f'> __Sirf tumhare liye mehnat kar rahi hoon, cutie~__ 😘'
                     )
                 except Exception:
                     pass
@@ -707,12 +799,14 @@ async def text_handler(c, m):
                 try:
                     msg = await get_msg(ubot, uc, i, mid, lt, fast_mode=fast_mode)
                     if msg:
-                        res = await process_msg(ubot, uc, msg, m.chat.id, lt, uid, i, fast_mode=fast_mode)
+                        res = await process_msg(
+                            ubot, uc, msg, m.chat.id, lt, uid, i, fast_mode=fast_mode, workers=workers
+                        )
                         if 'Done' in res or 'Copied' in res or 'Sent' in res:
                             success += 1
                 except Exception as e:
                     try:
-                        await pt.edit(f'{j + 1}/{n}: Error - {str(e)[:30]}')
+                        await pt.edit(f'🥺 `{j + 1}/{n}`: Error - `{str(e)[:30]}`')
                     except Exception:
                         pass
 
@@ -721,13 +815,12 @@ async def text_handler(c, m):
 
             if not cancelled:
                 await m.reply_text(
-                    f'✅ **Batch Completed!** ({mode_badge})\n'
-                    f'📊 **Saved:** `{success}/{n}`\n'
-                    f'⚡ **LEO EXTRACTOR**'
+                    f'💋 **Lo Jaan, Tumhara Saara Kaam Ho Gaya!** ✨\n'
+                    f'┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n'
+                    f'🎫 **Mode:** `{mode_badge}`\n'
+                    f'💖 **Saved:** `{success}/{n}`\n\n'
+                    f'__Kaisa laga mera jaadu? Aur chahiye toh bas bolo, handsome~__ 😘'
                 )
         finally:
             await remove_active_batch(uid)
             Z.pop(uid, None)
-
-
-

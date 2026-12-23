@@ -33,3 +33,8 @@ async def stop_clients():
             await client.disconnect()
         except Exception as e:
             print(f"Error disconnecting telethon client: {e}", flush=True)
+    try:
+        from utils.ui import close_ui_session
+        await close_ui_session()
+    except Exception as e:
+        print(f"Error closing UI session: {e}", flush=True)

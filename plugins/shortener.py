@@ -3,7 +3,6 @@
 import html
 from pyrogram import filters
 from pyrogram.enums import ChatType, ParseMode
-from pyrogram.types import InlineKeyboardButton as KB, InlineKeyboardMarkup as KM
 
 from config import OWNER_ID
 from shared_client import app
@@ -22,6 +21,13 @@ from utils.shortener import (
     parse_shortener_site_input,
     render_admin_settings_panel,
     render_shortener_admin_panel,
+    render_tier_panel,
+)
+from utils.ui import (
+    STYLE_PRIMARY,
+    btn,
+    edit_styled_message,
+    send_styled_message,
 )
 
 # {user_id: {"mode": str, "panel_msg": Message}}
@@ -36,31 +42,36 @@ admin_input_active = filters.create(_is_waiting_for_admin_input)
 
 _ADMIN_FIELD_PROMPTS = {
     "join_link": (
-        "📢 <b>Set Join Channel Link</b>\n\n"
+        "📢 <b>Set Join Channel Link</b>\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
         "Apna channel link bhejein (e.g. <code>https://t.me/your_channel</code>).\n"
         "Button hatane ke liye <code>clear</code> bhejein.\n\n"
         "<i>Cancel karne ke liye /cancel bhejein.</i>"
     ),
     "admin_contact": (
-        "💬 <b>Set Admin Contact Link</b>\n\n"
+        "💬 <b>Set Admin Contact Link</b>\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
         "Apna Telegram contact URL bhejein (e.g. <code>https://t.me/your_username</code>).\n"
         "Button hatane ke liye <code>clear</code> bhejein.\n\n"
         "<i>Cancel karne ke liye /cancel bhejein.</i>"
     ),
     "tutorial_video": (
-        "📺 <b>Set How to Verify Tutorial Link</b>\n\n"
+        "📺 <b>Set How to Verify Tutorial Link</b>\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
         "Verification tutorial video/post URL bhejein (e.g. <code>https://t.me/your_channel/12</code>).\n"
         "Button hatane ke liye <code>clear</code> bhejein.\n\n"
         "<i>Cancel karne ke liye /cancel bhejein.</i>"
     ),
     "freemium_limit": (
-        "📥 <b>Set Freemium Batch Limit</b>\n\n"
+        "📥 <b>Set Freemium Batch Limit</b>\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
         "URL shortener se verify kiye gaye / free users ke liye max batch limit number bhejein "
         "(e.g. <code>10</code>, <code>50</code>; <code>0</code> = batch/single band).\n\n"
         "<i>Cancel karne ke liye /cancel bhejein.</i>"
     ),
     "premium_limit": (
-        "💎 <b>Set Premium Batch Limit</b>\n\n"
+        "💎 <b>Set Premium Batch Limit</b>\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
         "Owner aur <code>/add</code> se add kiye gaye Premium users ke liye max batch limit bhejein "
         "(e.g. <code>500</code>).\n\n"
         "<i>Cancel karne ke liye /cancel bhejein.</i>"
@@ -78,20 +89,22 @@ async def require_verified_or_prompt(client, message, extra_notice: str = "", as
     cfg = await get_shortener_config()
     if not cfg.get("enabled"):
         return True
-    uname = message.from_user.first_name or "User"
+    uname = message.from_user.first_name or "Cutie"
     if ask_generate:
-        prompt_text, prompt_kb = await build_generate_key_prompt(
+        prompt_text, prompt_rows = await build_generate_key_prompt(
             uid, user_name=uname, extra_notice=extra_notice
         )
     else:
-        prompt_text, prompt_kb = await build_verification_prompt(
+        prompt_text, prompt_rows = await build_verification_prompt(
             client, uid, user_name=uname, extra_notice=extra_notice
         )
-    await message.reply_text(
+    await send_styled_message(
+        message.chat.id,
         prompt_text,
-        reply_markup=prompt_kb,
-        parse_mode=ParseMode.HTML,
-        disable_web_page_preview=True,
+        rows=prompt_rows,
+        parse_mode="HTML",
+        reply_to_message_id=message.id,
+        pyro_message=message,
     )
     return False
 
@@ -102,51 +115,63 @@ async def handle_generate_key_callback(client, query):
         return
     uid = query.from_user.id
     if await has_bot_access(uid):
-        await query.answer("✅ You are already verified! Send /start.", show_alert=True)
+        await query.answer("💋 Tum toh pehle se mere verified cutie ho! /start dabao~", show_alert=True)
         return
     cfg = await get_shortener_config()
     if not cfg.get("enabled"):
-        await query.answer("ℹ️ Shortener is disabled. Send /start.", show_alert=True)
+        await query.answer("✨ Shortener band hai jaan, seedha /start dabao~", show_alert=True)
         return
 
-    await query.answer("Generating verification link...")
+    await query.answer("✨ Bas 1 second jaan, tumhara special link bana rahi hoon~")
     try:
         await query.message.edit_text(
-            "⏳ <b>Generating your verification link...</b>",
+            "💫 <b>Bas ek pal ruko cutie~</b>\n<i>Tumhara secret verification link ready kar rahi hoon… 💋</i>",
             parse_mode=ParseMode.HTML,
         )
     except Exception:
         pass
 
-    uname = query.from_user.first_name or "User"
-    prompt_text, prompt_kb = await build_verification_prompt(client, uid, user_name=uname)
-    try:
-        await query.message.edit_text(
+    uname = query.from_user.first_name or "Cutie"
+    prompt_text, prompt_rows = await build_verification_prompt(client, uid, user_name=uname)
+    res = await edit_styled_message(
+        query.message.chat.id,
+        query.message.id,
+        prompt_text,
+        rows=prompt_rows,
+        parse_mode="HTML",
+        pyro_message=query.message,
+    )
+    if res is None and not prompt_rows:
+        await send_styled_message(
+            query.message.chat.id,
             prompt_text,
-            reply_markup=prompt_kb,
-            parse_mode=ParseMode.HTML,
-            disable_web_page_preview=True,
-        )
-    except Exception:
-        await query.message.reply_text(
-            prompt_text,
-            reply_markup=prompt_kb,
-            parse_mode=ParseMode.HTML,
-            disable_web_page_preview=True,
+            rows=prompt_rows,
+            parse_mode="HTML",
+            pyro_message=query.message,
         )
 
 
 async def _show_admin_panel(target_msg, notice: str = "", edit: bool = False):
     settings = await get_bot_settings()
     shortener_cfg = await get_shortener_config()
-    text, kb = render_admin_settings_panel(settings, shortener_cfg, notice=notice)
+    text, rows = render_admin_settings_panel(settings, shortener_cfg, notice=notice)
     if edit:
-        await target_msg.edit_text(
-            text, reply_markup=kb, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+        await edit_styled_message(
+            target_msg.chat.id,
+            target_msg.id,
+            text,
+            rows=rows,
+            parse_mode="HTML",
+            pyro_message=target_msg,
         )
     else:
-        await target_msg.reply_text(
-            text, reply_markup=kb, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+        await send_styled_message(
+            target_msg.chat.id,
+            text,
+            rows=rows,
+            parse_mode="HTML",
+            reply_to_message_id=target_msg.id,
+            pyro_message=target_msg,
         )
 
 
@@ -161,7 +186,7 @@ async def admin_settings_cmd(client, message):
 @app.on_callback_query(filters.regex(r"^admin_cb:"))
 async def handle_admin_callback(client, query):
     if not query.from_user or query.from_user.id not in OWNER_ID:
-        await query.answer("🚫 Owner Only!", show_alert=True)
+        await query.answer("🚫 Naughty! Sirf Owner ke liye hai yeh~", show_alert=True)
         return
     if query.message and query.message.chat.type != ChatType.PRIVATE:
         await query.answer("Please use Admin Settings in private chat.", show_alert=True)
@@ -169,7 +194,7 @@ async def handle_admin_callback(client, query):
 
     uid = query.from_user.id
     action = str(query.data or "").split(":", 1)[1]
-    back_kb = KM([[KB("🔙 Back to Admin Settings", callback_data="admin_cb:panel")]])
+    back_rows = [[btn("🔙 Back to Admin Settings", callback_data="admin_cb:panel", style=STYLE_PRIMARY)]]
 
     if action == "close":
         _admin_input_state.pop(uid, None)
@@ -195,11 +220,97 @@ async def handle_admin_callback(client, query):
     if action in _ADMIN_FIELD_PROMPTS:
         await query.answer()
         _admin_input_state[uid] = {"mode": action, "panel_msg": query.message}
-        await query.message.edit_text(
+        await edit_styled_message(
+            query.message.chat.id,
+            query.message.id,
             _ADMIN_FIELD_PROMPTS[action],
-            reply_markup=back_kb,
-            parse_mode=ParseMode.HTML,
-            disable_web_page_preview=True,
+            rows=back_rows,
+            parse_mode="HTML",
+            pyro_message=query.message,
+        )
+
+
+async def _show_tier_panel(target_msg, tier: str, notice: str = ""):
+    settings = await get_bot_settings()
+    text, rows = render_tier_panel(settings, tier, notice=notice)
+    await edit_styled_message(
+        target_msg.chat.id,
+        target_msg.id,
+        text,
+        rows=rows,
+        parse_mode="HTML",
+        pyro_message=target_msg,
+    )
+
+
+@app.on_callback_query(filters.regex(r"^tier_cb:(freemium|premium):"))
+async def handle_tier_callback(client, query):
+    if not query.from_user or query.from_user.id not in OWNER_ID:
+        await query.answer("🚫 Naughty! Sirf Owner ke liye hai yeh~", show_alert=True)
+        return
+    if query.message and query.message.chat.type != ChatType.PRIVATE:
+        await query.answer("Please use Admin Settings in private chat.", show_alert=True)
+        return
+
+    uid = query.from_user.id
+    _, tier, action = str(query.data).split(":", 2)
+    tier_name = "Premium" if tier == "premium" else "Freemium"
+    back_rows = [[btn(f"🔙 Back to {tier_name} Controls", callback_data=f"tier_cb:{tier}:panel", style=STYLE_PRIMARY)]]
+
+    if action == "panel":
+        _admin_input_state.pop(uid, None)
+        await query.answer()
+        await _show_tier_panel(query.message, tier)
+        return
+
+    if action == "toggle_fast":
+        cur = await get_bot_settings()
+        new_val = not bool(cur.get(f"{tier}_fast", tier == "premium"))
+        await update_bot_settings(**{f"{tier}_fast": new_val})
+        await query.answer(f"{tier_name} Fast Speed: {'ON' if new_val else 'OFF'}")
+        await _show_tier_panel(query.message, tier)
+        return
+
+    if action == "toggle_ytdl":
+        cur = await get_bot_settings()
+        new_val = not bool(cur.get(f"{tier}_ytdl", True))
+        await update_bot_settings(**{f"{tier}_ytdl": new_val})
+        await query.answer(f"{tier_name} /dl & /adl: {'ON' if new_val else 'OFF'}")
+        await _show_tier_panel(query.message, tier)
+        return
+
+    field_prompts = {
+        "limit": (
+            f"📥 <b>Set {tier_name} Batch Limit</b>\n"
+            f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+            f"Number bhejein (e.g. <code>{'500' if tier == 'premium' else '20'}</code>"
+            f"{', <code>0</code> = batch band' if tier == 'freemium' else ''}).\n\n"
+            f"<i>Cancel karne ke liye /cancel bhejein.</i>"
+        ),
+        "delay": (
+            f"⏱ <b>Set {tier_name} Batch Delay (seconds)</b>\n"
+            f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+            f"Do messages ke beech kitne seconds ka wait ho? "
+            f"(e.g. <code>0.5</code>, <code>2</code>, <code>10</code>; range <code>0–300</code>).\n\n"
+            f"<i>Cancel karne ke liye /cancel bhejein.</i>"
+        ),
+        "workers": (
+            f"🔀 <b>Set {tier_name} Parallel Workers</b>\n"
+            f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+            f"Parallel connections count bhejein (range <code>1–16</code>, recommended: <code>8</code> for Premium, <code>1–2</code> for Freemium).\n\n"
+            f"<i>Cancel karne ke liye /cancel bhejein.</i>"
+        ),
+    }
+    if action in field_prompts:
+        await query.answer()
+        _admin_input_state[uid] = {"mode": f"{tier}_{action}", "tier": tier, "panel_msg": query.message}
+        await edit_styled_message(
+            query.message.chat.id,
+            query.message.id,
+            field_prompts[action],
+            rows=back_rows,
+            parse_mode="HTML",
+            pyro_message=query.message,
         )
 
 
@@ -259,21 +370,26 @@ async def shortener_config_cmd(client, message):
     else:
         cfg = await get_shortener_config()
 
-    text, kb = render_shortener_admin_panel(cfg, notice=notice)
-    await message.reply_text(
-        text, reply_markup=kb, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+    text, rows = render_shortener_admin_panel(cfg, notice=notice)
+    await send_styled_message(
+        message.chat.id,
+        text,
+        rows=rows,
+        parse_mode="HTML",
+        reply_to_message_id=message.id,
+        pyro_message=message,
     )
 
 
 @app.on_callback_query(filters.regex(r"^shortener_cb:"))
 async def handle_shortener_callback(client, query):
     if not query.from_user or query.from_user.id not in OWNER_ID:
-        await query.answer("🚫 Owner Only!", show_alert=True)
+        await query.answer("🚫 Naughty! Sirf Owner ke liye hai yeh~", show_alert=True)
         return
 
     uid = query.from_user.id
     action = str(query.data or "").split(":", 1)[1]
-    back_kb = KM([[KB("🔙 Back to Shortener Panel", callback_data="shortener_cb:panel")]])
+    back_rows = [[btn("🔙 Back to Shortener Panel", callback_data="shortener_cb:panel", style=STYLE_PRIMARY)]]
 
     if action == "close":
         _admin_input_state.pop(uid, None)
@@ -288,9 +404,14 @@ async def handle_shortener_callback(client, query):
         _admin_input_state.pop(uid, None)
         await query.answer()
         cfg = await get_shortener_config()
-        text, kb = render_shortener_admin_panel(cfg)
-        await query.message.edit_text(
-            text, reply_markup=kb, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+        text, rows = render_shortener_admin_panel(cfg)
+        await edit_styled_message(
+            query.message.chat.id,
+            query.message.id,
+            text,
+            rows=rows,
+            parse_mode="HTML",
+            pyro_message=query.message,
         )
         return
 
@@ -304,9 +425,14 @@ async def handle_shortener_callback(client, query):
         else:
             await query.answer(f"Shortener {'ON' if cfg['enabled'] else 'OFF'}")
             notice = ""
-        text, kb = render_shortener_admin_panel(cfg, notice=notice)
-        await query.message.edit_text(
-            text, reply_markup=kb, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+        text, rows = render_shortener_admin_panel(cfg, notice=notice)
+        await edit_styled_message(
+            query.message.chat.id,
+            query.message.id,
+            text,
+            rows=rows,
+            parse_mode="HTML",
+            pyro_message=query.message,
         )
         return
 
@@ -321,30 +447,42 @@ async def handle_shortener_callback(client, query):
             return
         cfg = await update_shortener_config(expire_hours=hrs)
         await query.answer(f"✅ Validity: {format_hours_label(cfg['expire_hours'])}")
-        text, kb = render_shortener_admin_panel(cfg)
-        await query.message.edit_text(
-            text, reply_markup=kb, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+        text, rows = render_shortener_admin_panel(cfg)
+        await edit_styled_message(
+            query.message.chat.id,
+            query.message.id,
+            text,
+            rows=rows,
+            parse_mode="HTML",
+            pyro_message=query.message,
         )
         return
 
     if action == "hrs_custom":
         await query.answer()
         _admin_input_state[uid] = {"mode": "hrs_custom", "panel_msg": query.message}
-        await query.message.edit_text(
-            "⏱️ <b>Enter Custom Verification Hours</b>\n\n"
+        await edit_styled_message(
+            query.message.chat.id,
+            query.message.id,
+            "⏱️ <b>Enter Custom Verification Hours</b>\n"
+            "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
             "Kitne ghante ke liye user ko access mile? Number bhejein "
             "(e.g. <code>0.5</code> for 30 mins, <code>3</code>, <code>8</code>, <code>72</code>):\n\n"
             "<i>Cancel karne ke liye /cancel bhejein.</i>",
-            reply_markup=back_kb,
-            parse_mode=ParseMode.HTML,
+            rows=back_rows,
+            parse_mode="HTML",
+            pyro_message=query.message,
         )
         return
 
     if action == "set_site":
         await query.answer()
         _admin_input_state[uid] = {"mode": "set_site", "panel_msg": query.message}
-        await query.message.edit_text(
-            "🌐 <b>Change URL Shortener Website &amp; API Key</b>\n\n"
+        await edit_styled_message(
+            query.message.chat.id,
+            query.message.id,
+            "🌐 <b>Change URL Shortener Website &amp; API Key</b>\n"
+            "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
             "Nayi shortener site inme se kisi bhi format mein bhejein:\n"
             "• <b>Full Sample API Link:</b>\n"
             "<code>https://gplinks.co/api?api=YOUR_API_KEY&amp;url=destination.com</code>\n"
@@ -353,9 +491,9 @@ async def handle_shortener_callback(client, query):
             "• <b>Sirf Domain (purani key keep karne ke liye):</b>\n"
             "<code>newsite.in</code>\n\n"
             "<i>Cancel karne ke liye /cancel bhejein.</i>",
-            reply_markup=back_kb,
-            parse_mode=ParseMode.HTML,
-            disable_web_page_preview=True,
+            rows=back_rows,
+            parse_mode="HTML",
+            pyro_message=query.message,
         )
 
 
@@ -375,20 +513,101 @@ async def handle_admin_input(client, message):
         pass
 
     is_shortener_mode = mode in ("hrs_custom", "set_site")
-    back_cb = "shortener_cb:panel" if is_shortener_mode else "admin_cb:panel"
-    back_lbl = "🔙 Back to Shortener Panel" if is_shortener_mode else "🔙 Back to Admin Settings"
-    back_kb = KM([[KB(back_lbl, callback_data=back_cb)]])
+    tier_ctx = state.get("tier")
+    if is_shortener_mode:
+        back_cb = "shortener_cb:panel"
+        back_lbl = "🔙 Back to Shortener Panel"
+    elif tier_ctx in ("freemium", "premium"):
+        back_cb = f"tier_cb:{tier_ctx}:panel"
+        back_lbl = f"🔙 Back to {'Premium' if tier_ctx == 'premium' else 'Freemium'} Controls"
+    else:
+        back_cb = "admin_cb:panel"
+        back_lbl = "🔙 Back to Admin Settings"
+    back_rows = [[btn(back_lbl, callback_data=back_cb, style=STYLE_PRIMARY)]]
 
     if raw_txt.lower().startswith("/cancel") or raw_txt.lower() == "cancel":
         if is_shortener_mode:
             cfg = await get_shortener_config()
-            text, kb = render_shortener_admin_panel(cfg)
+            text, rows = render_shortener_admin_panel(cfg)
             if panel_msg:
-                await panel_msg.edit_text(
-                    text, reply_markup=kb, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+                await edit_styled_message(
+                    panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg
                 )
+        elif tier_ctx in ("freemium", "premium") and panel_msg:
+            await _show_tier_panel(panel_msg, tier_ctx)
         elif panel_msg:
             await _show_admin_panel(panel_msg, edit=True)
+        return
+
+    # --- Tier Numeric Controls (delay / workers / limit) ---
+    if tier_ctx in ("freemium", "premium") and mode in (
+        f"{tier_ctx}_delay", f"{tier_ctx}_workers", f"{tier_ctx}_limit"
+    ):
+        if mode.endswith("_delay"):
+            try:
+                val = float(raw_txt)
+                if val < 0 or val > 300:
+                    raise ValueError()
+            except ValueError:
+                if panel_msg:
+                    await edit_styled_message(
+                        panel_msg.chat.id,
+                        panel_msg.id,
+                        "❌ <b>Invalid delay!</b> <code>0</code> se <code>300</code> ke beech number bhejein.",
+                        rows=back_rows,
+                        parse_mode="HTML",
+                        pyro_message=panel_msg,
+                    )
+                return
+            await update_bot_settings(**{mode: val})
+            if panel_msg:
+                await _show_tier_panel(panel_msg, tier_ctx, notice=f"✅ <b>Delay updated to <code>{val:g}s</code>!</b>")
+            return
+
+        if mode.endswith("_workers"):
+            if not raw_txt.isdigit() or not (1 <= int(raw_txt) <= 16):
+                if panel_msg:
+                    await edit_styled_message(
+                        panel_msg.chat.id,
+                        panel_msg.id,
+                        "❌ <b>Invalid workers!</b> <code>1</code> se <code>16</code> ke beech integer bhejein.",
+                        rows=back_rows,
+                        parse_mode="HTML",
+                        pyro_message=panel_msg,
+                    )
+                return
+            val = int(raw_txt)
+            await update_bot_settings(**{mode: val})
+            if panel_msg:
+                await _show_tier_panel(panel_msg, tier_ctx, notice=f"✅ <b>Workers updated to <code>{val}</code>!</b>")
+            return
+
+        if not raw_txt.isdigit():
+            if panel_msg:
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
+                    "❌ <b>Invalid number!</b> Sirf integer bhejein.",
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
+                )
+            return
+        val = int(raw_txt)
+        if tier_ctx == "premium" and val < 1:
+            if panel_msg:
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
+                    "❌ <b>Premium limit kam se kam 1 honi chahiye!</b>",
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
+                )
+            return
+        await update_bot_settings(**{mode: val})
+        if panel_msg:
+            await _show_tier_panel(panel_msg, tier_ctx, notice=f"✅ <b>Batch Limit updated to <code>{val}</code>!</b>")
         return
 
     # --- URL-type Admin Settings ---
@@ -400,10 +619,13 @@ async def handle_admin_input(client, message):
             return
         if not is_valid_url(raw_txt):
             if panel_msg:
-                await panel_msg.edit_text(
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
                     "❌ <b>Invalid URL!</b> Valid link bhejein (e.g. <code>https://t.me/...</code>) ya <code>clear</code>.",
-                    reply_markup=back_kb,
-                    parse_mode=ParseMode.HTML,
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
                 )
             return
         await update_bot_settings(**{mode: raw_txt})
@@ -415,19 +637,25 @@ async def handle_admin_input(client, message):
     if mode in ("freemium_limit", "premium_limit"):
         if not raw_txt.isdigit():
             if panel_msg:
-                await panel_msg.edit_text(
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
                     "❌ <b>Invalid number!</b> Sirf positive integer bhejein (e.g. <code>0</code>, <code>50</code>, <code>500</code>).",
-                    reply_markup=back_kb,
-                    parse_mode=ParseMode.HTML,
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
                 )
             return
         val = int(raw_txt)
         if mode == "premium_limit" and val < 1:
             if panel_msg:
-                await panel_msg.edit_text(
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
                     "❌ <b>Premium limit kam se kam 1 honi chahiye!</b>",
-                    reply_markup=back_kb,
-                    parse_mode=ParseMode.HTML,
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
                 )
             return
         await update_bot_settings(**{mode: val})
@@ -445,19 +673,22 @@ async def handle_admin_input(client, message):
                 raise ValueError()
         except ValueError:
             if panel_msg:
-                await panel_msg.edit_text(
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
                     "❌ <b>Invalid number!</b> Positive hours bhejein (e.g. <code>4</code> ya <code>0.5</code>).",
-                    reply_markup=back_kb,
-                    parse_mode=ParseMode.HTML,
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
                 )
             return
         cfg = await update_shortener_config(expire_hours=hrs)
-        text, kb = render_shortener_admin_panel(
+        text, rows = render_shortener_admin_panel(
             cfg, notice=f"✅ <b>Validity updated to {format_hours_label(cfg['expire_hours'])}!</b>"
         )
         if panel_msg:
-            await panel_msg.edit_text(
-                text, reply_markup=kb, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+            await edit_styled_message(
+                panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg
             )
         return
 
@@ -465,17 +696,20 @@ async def handle_admin_input(client, message):
         new_url, new_key = parse_shortener_site_input(raw_txt)
         if not new_url:
             if panel_msg:
-                await panel_msg.edit_text(
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
                     "❌ <b>Invalid website / API URL format!</b>\n<i>Valid domain ya full API link bhejein.</i>",
-                    reply_markup=back_kb,
-                    parse_mode=ParseMode.HTML,
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
                 )
             return
         cfg = await update_shortener_config(api_url=new_url, api_key=new_key or None)
-        text, kb = render_shortener_admin_panel(
+        text, rows = render_shortener_admin_panel(
             cfg, notice=f"✅ <b>Shortener updated to <code>{html.escape(new_url)}</code>!</b>"
         )
         if panel_msg:
-            await panel_msg.edit_text(
-                text, reply_markup=kb, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+            await edit_styled_message(
+                panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg
             )

@@ -1,64 +1,97 @@
-# Copyright (c) 2025 devgagan : https://github.com/devgaganin.  
-# Licensed under the GNU General Public License v3.0.  
+# Copyright (c) 2025 devgagan : https://github.com/devgaganin.
+# Licensed under the GNU General Public License v3.0.
 # See LICENSE file in the repository root for full license text.
 
-from telethon import events, Button
-import re
+import html
 import os
+import random
+import re
 import shutil
 import string
-import random
+from telethon import events
 from shared_client import client as gf
 from utils.func import get_bot_settings, get_user_data_key, save_user_data, users_collection
 from utils.encrypt import ecs
 from utils.shortener import is_valid_url
+from utils.ui import (
+    STYLE_DANGER,
+    STYLE_PRIMARY,
+    STYLE_SUCCESS,
+    btn,
+    send_styled_message,
+)
 
-MESS = 'Customize settings for your files...'
+MESS = (
+    "🎀 <b>Apne Hisaab Se Saja Lo Mujhe, Cutie~</b> 💋\n"
+    "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+    "<blockquote>"
+    "✨ Chat ID, Caption, Rename Tag, Thumbnail ya Session — "
+    "jo chaaho niche colored buttons se badal lo, main tumhari har baat maanungi jaan 😉"
+    "</blockquote>"
+)
 
 active_conversations = {}
+
+_SETTINGS_CALLBACKS = {
+    b'setchat', b'setrename', b'setcaption', b'setreplacement',
+    b'addsession', b'delete', b'setthumb', b'logout', b'reset', b'remthumb',
+}
 
 
 @gf.on(events.NewMessage(incoming=True, pattern=r'^/settings(?:@\w+)?$'))
 async def settings_command(event):
     if not event.is_private:
-        await event.respond('Please use /settings in a private chat.')
+        await event.respond(
+            "🙈 <b>Shh baby!</b> Yeh settings sabke saamne nahi, private chat mein kholo na~",
+            parse_mode="html",
+        )
         return
     user_id = event.sender_id
     await send_settings_message(event.chat_id, user_id)
 
 
 async def send_settings_message(chat_id, user_id):
-    buttons = [
+    rows = [
         [
-            Button.inline('📝 Set Chat ID', b'setchat'),
-            Button.inline('🏷️ Set Rename Tag', b'setrename')
+            btn('📝 Set Chat ID', callback_data='setchat', style=STYLE_PRIMARY),
+            btn('🏷️ Set Rename Tag', callback_data='setrename', style=STYLE_PRIMARY),
         ],
         [
-            Button.inline('📋 Set Caption', b'setcaption'),
-            Button.inline('🔄 Replace Words', b'setreplacement')
+            btn('📋 Set Caption', callback_data='setcaption', style=STYLE_SUCCESS),
+            btn('🔄 Replace Words', callback_data='setreplacement', style=STYLE_PRIMARY),
         ],
         [
-            Button.inline('🗑️ Remove Words', b'delete'),
-            Button.inline('🔄 Reset Settings', b'reset')
+            btn('🗑️ Remove Words', callback_data='delete', style=STYLE_DANGER),
+            btn('🔄 Reset Settings', callback_data='reset', style=STYLE_DANGER),
         ],
         [
-            Button.inline('🔑 Session Login', b'addsession'),
-            Button.inline('🚪 Logout', b'logout')
+            btn('🔑 Session Login', callback_data='addsession', style=STYLE_SUCCESS),
+            btn('🚪 Logout', callback_data='logout', style=STYLE_DANGER),
         ],
         [
-            Button.inline('🖼️ Set Thumbnail', b'setthumb'),
-            Button.inline('❌ Remove Thumbnail', b'remthumb')
+            btn('🖼️ Set Thumbnail', callback_data='setthumb', style=STYLE_SUCCESS),
+            btn('❌ Remove Thumbnail', callback_data='remthumb', style=STYLE_DANGER),
         ],
     ]
     settings = await get_bot_settings()
     report_url = settings.get("admin_contact") or settings.get("join_link") or ""
     if is_valid_url(report_url):
-        buttons.append([Button.url('🆘 Report Errors', report_url)])
-    await gf.send_message(chat_id, MESS, buttons=buttons)
+        rows.append([btn('💋 Report / Talk to Admin', url=report_url, style=STYLE_DANGER)])
+
+    await send_styled_message(
+        chat_id,
+        MESS,
+        rows=rows,
+        parse_mode="HTML",
+        telethon_client=gf,
+    )
 
 
 @gf.on(events.CallbackQuery)
 async def callback_query_handler(event):
+    if event.data not in _SETTINGS_CALLBACKS:
+        return
+
     user_id = event.sender_id
     try:
         await event.answer()
@@ -69,34 +102,56 @@ async def callback_query_handler(event):
         b'setchat': {
             'type': 'setchat',
             'message': (
-                "Send me the ID of that chat (with -100 prefix):\n"
-                "__👉 **Note:** if you are using a custom bot then your bot should be admin in that chat, otherwise this bot should be admin.__\n"
-                "👉 __If you want to upload to a specific topic in a forum group, pass **-100CHANNELID/TOPIC_ID**, e.g. **-1004783898/12**__"
+                "💬 <b>Kahan Bhejni Hain Files, Jaan?</b> ✨\n"
+                "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                "Apna Chat ID bhejo (<code>-100</code> prefix ke saath):\n"
+                "<blockquote>"
+                "👉 <b>Note:</b> Custom bot use kar rahe ho toh tumhara bot us chat mein admin hona chahiye, warna main khud admin banoongi 😉\n"
+                "👉 Forum topic ke liye bhejo: <code>-100CHANNELID/TOPIC_ID</code> (e.g. <code>-1004783898/12</code>)"
+                "</blockquote>"
             )
         },
         b'setrename': {
             'type': 'setrename',
-            'message': 'Send me the rename tag:'
+            'message': (
+                "🏷️ <b>Kya Cute Sa Rename Tag Lagana Hai?</b> ✨\n"
+                "Apna custom rename tag bhejo na, baby~"
+            )
         },
         b'setcaption': {
             'type': 'setcaption',
-            'message': 'Send me the caption:'
+            'message': (
+                "💌 <b>Kya Pyaari Si Caption Likhni Hai?</b> 💋\n"
+                "Jo caption har file ke saath bhejni ho, woh bhejo~"
+            )
         },
         b'setreplacement': {
             'type': 'setreplacement',
-            'message': "Send me the replacement words in the format: 'WORD(s)' 'REPLACEWORD'"
+            'message': (
+                "🔄 <b>Words Replace Karne Hain, Cutie?</b>\n"
+                "Is format mein bhejo: <code>'WORD(s)' 'REPLACEWORD'</code>"
+            )
         },
         b'addsession': {
             'type': 'addsession',
-            'message': 'Send Pyrogram V2 session string:'
+            'message': (
+                "🔑 <b>Apni Pyrogram V2 Session String Bhejo, Handsome~</b>\n"
+                "Promise ekdam safe aur encrypted rakhungi 💋"
+            )
         },
         b'delete': {
             'type': 'deleteword',
-            'message': 'Send words separated by space to delete them from caption/filename...'
+            'message': (
+                "🗑️ <b>Kaunse Words Hatane Hain?</b>\n"
+                "Space dekar words bhejo jo caption/filename se gayab karne hain~"
+            )
         },
         b'setthumb': {
             'type': 'setthumb',
-            'message': 'Please send the photo you want to set as the thumbnail.'
+            'message': (
+                "🖼️ <b>Apni Pasand Ki Photo Bhejo, Jaan~</b> ✨\n"
+                "Main usse tumhara cute thumbnail bana doongi 😘"
+            )
         }
     }
 
@@ -122,9 +177,15 @@ async def callback_query_handler(event):
             {'$unset': {'session_string': ''}}
         )
         if result.modified_count > 0:
-            await event.respond('Logged out and deleted session successfully.')
+            await event.respond(
+                "💔 <b>Logged out &amp; session delete kar diya, jaan~</b> Jaldi wapas aana 😘",
+                parse_mode="html",
+            )
         else:
-            await event.respond('You are not logged in.')
+            await event.respond(
+                "😉 <b>Cutie, tum toh login hi nahi the!</b>",
+                parse_mode="html",
+            )
     elif event.data == b'reset':
         try:
             await users_collection.update_one(
@@ -140,22 +201,40 @@ async def callback_query_handler(event):
             thumbnail_path = f'{user_id}.jpg'
             if os.path.exists(thumbnail_path):
                 os.remove(thumbnail_path)
-            await event.respond('✅ All settings reset successfully. To logout, click /logout')
+            await event.respond(
+                "✨ <b>Bilkul Fresh Start, Baby!</b> Saari settings reset kar di~ Logout ke liye <code>/logout</code> dabana 💋",
+                parse_mode="html",
+            )
         except Exception as e:
-            await event.respond(f'Error resetting settings: {e}')
+            await event.respond(
+                f"❌ Error resetting settings: <code>{html.escape(str(e))}</code>",
+                parse_mode="html",
+            )
     elif event.data == b'remthumb':
         try:
             os.remove(f'{user_id}.jpg')
-            await event.respond('Thumbnail removed successfully!')
+            await event.respond(
+                "✨ <b>Thumbnail hata diya, jaan~</b> Jab nayi lagani ho toh bata dena 😉",
+                parse_mode="html",
+            )
         except FileNotFoundError:
-            await event.respond('No thumbnail found to remove.')
+            await event.respond(
+                "🙈 <b>Koi thumbnail mila hi nahi hatane ke liye, cutie~</b>",
+                parse_mode="html",
+            )
 
 
 async def start_conversation(event, user_id, conv_type, prompt_message):
     if user_id in active_conversations:
-        await event.respond('Previous conversation cancelled. Starting new one.')
+        await event.respond(
+            "🌸 <i>Pichhla step cancel karke naya shuru kar rahi hoon, jaan~</i>",
+            parse_mode="html",
+        )
 
-    msg = await event.respond(f'{prompt_message}\n\n(Send /cancel to cancel this operation)')
+    msg = await event.respond(
+        f"{prompt_message}\n\n<i>(Cancel karne ke liye <code>/cancel</code> bhejo, cutie~)</i>",
+        parse_mode="html",
+    )
     active_conversations[user_id] = {'type': conv_type, 'message_id': msg.id}
 
 
@@ -165,7 +244,10 @@ async def cancel_conversation(event):
         return
     user_id = event.sender_id
     if user_id in active_conversations:
-        await event.respond('Cancelled enjoy baby...')
+        await event.respond(
+            "💋 <b>Cancelled, enjoy baby~</b> Aur kuch chahiye toh awaaz dena 😉",
+            parse_mode="html",
+        )
         del active_conversations[user_id]
 
 
@@ -202,46 +284,73 @@ async def handle_setchat(event, user_id):
     try:
         chat_id = (event.text or '').strip()
         if not re.match(r'^-?\d+(?:/\d+)?$', chat_id):
-            await event.respond('❌ Invalid chat ID format. Use `-1001234567890` or `-1001234567890/12`.')
+            await event.respond(
+                "🙈 <b>Format sahi nahi hai, cutie!</b> Use: <code>-1001234567890</code> ya <code>-1001234567890/12</code>",
+                parse_mode="html",
+            )
             return
         await save_user_data(user_id, 'chat_id', chat_id)
-        await event.respond('✅ Chat ID set successfully!')
+        await event.respond(
+            "💖 <b>Done Jaan!</b> Chat ID save kar liya, ab sab wahin bhejungi 😘",
+            parse_mode="html",
+        )
     except Exception as e:
-        await event.respond(f'❌ Error setting chat ID: {e}')
+        await event.respond(
+            f"❌ Error setting chat ID: <code>{html.escape(str(e))}</code>",
+            parse_mode="html",
+        )
 
 
 async def handle_setrename(event, user_id):
     rename_tag = (event.text or '').strip()
     await save_user_data(user_id, 'rename_tag', rename_tag)
-    await event.respond(f'✅ Rename tag set to: {rename_tag}')
+    await event.respond(
+        f"✨ <b>Ooh classy!</b> Rename tag set ho gaya: <code>{html.escape(rename_tag)}</code> 💋",
+        parse_mode="html",
+    )
 
 
 async def handle_setcaption(event, user_id):
     caption = event.text or ''
     await save_user_data(user_id, 'caption', caption)
-    await event.respond('✅ Caption set successfully!')
+    await event.respond(
+        "💌 <b>Caption save kar li, cutie~</b> Har file ab isi andaaz mein aayegi 😉",
+        parse_mode="html",
+    )
 
 
 async def handle_setreplacement(event, user_id):
     match = re.match(r"^'(.+?)' '(.+?)'$", (event.text or '').strip())
     if not match:
-        await event.respond("❌ Invalid format. Usage: 'WORD(s)' 'REPLACEWORD'")
+        await event.respond(
+            "🙈 <b>Format galat hai, baby~</b> Aise likho: <code>'WORD(s)' 'REPLACEWORD'</code>",
+            parse_mode="html",
+        )
         return
     word, replace_word = match.groups()
     delete_words = await get_user_data_key(user_id, 'delete_words', [])
     if word in delete_words:
-        await event.respond(f"❌ The word '{word}' is in the delete list and cannot be replaced.")
+        await event.respond(
+            f"🙈 <b>Arre jaan!</b> <code>{html.escape(word)}</code> delete list mein hai, replace nahi ho sakta~",
+            parse_mode="html",
+        )
         return
     replacements = await get_user_data_key(user_id, 'replacement_words', {})
     replacements[word] = replace_word
     await save_user_data(user_id, 'replacement_words', replacements)
-    await event.respond(f"✅ Replacement saved: '{word}' will be replaced with '{replace_word}'")
+    await event.respond(
+        f"✨ <b>Saved Cutie!</b> Ab <code>{html.escape(word)}</code> ki jagah <code>{html.escape(replace_word)}</code> aayega 😘",
+        parse_mode="html",
+    )
 
 
 async def handle_addsession(event, user_id):
     session_string = (event.text or '').strip()
     if not session_string:
-        await event.respond('❌ Empty session string. Operation cancelled.')
+        await event.respond(
+            "🙈 <b>Khali session bhej di?</b> Operation cancel kar diya, cutie~",
+            parse_mode="html",
+        )
         return
     try:
         encrypted_session = ecs(session_string)
@@ -260,15 +369,21 @@ async def handle_addsession(event, user_id):
             except Exception:
                 pass
         await save_user_data(user_id, 'session_string', encrypted_session)
-        await event.respond('✅ Session string encrypted and saved successfully!')
+        await event.respond(
+            "🔐 <b>Session Encrypt Karke Dil Mein Save Kar Li, Jaan~</b> 💋",
+            parse_mode="html",
+        )
     except Exception as e:
-        await event.respond(f'❌ Failed to save session string: {e}')
+        await event.respond(
+            f"❌ Failed to save session string: <code>{html.escape(str(e))}</code>",
+            parse_mode="html",
+        )
 
 
 async def handle_deleteword(event, user_id):
     words_to_delete = (event.message.text or '').split()
     if not words_to_delete:
-        await event.respond('❌ No words provided.')
+        await event.respond("🙈 <b>Koi word hi nahi bheja, baby~</b>", parse_mode="html")
         return
     delete_words = await get_user_data_key(user_id, 'delete_words', [])
     delete_words = list(set(delete_words + words_to_delete))
@@ -279,27 +394,43 @@ async def handle_deleteword(event, user_id):
             replacements.pop(w, None)
         await save_user_data(user_id, 'replacement_words', replacements)
     await save_user_data(user_id, 'delete_words', delete_words)
-    await event.respond(f"✅ Words added to delete list: {', '.join(words_to_delete)}")
+    joined = html.escape(', '.join(words_to_delete))
+    await event.respond(
+        f"🗑️ <b>Gayab Kar Diya!</b> Ab yeh words nahi dikhenge: <code>{joined}</code> ✨",
+        parse_mode="html",
+    )
 
 
 async def handle_setthumb(event, user_id):
     if event.photo:
         temp_path = await event.download_media()
         if not temp_path or not os.path.exists(temp_path):
-            await event.respond('❌ Failed to download thumbnail photo.')
+            await event.respond(
+                "🥺 <b>Photo download nahi ho paayi, jaan~</b> Dubara bhejo na!",
+                parse_mode="html",
+            )
             return
         try:
             thumb_path = f'{user_id}.jpg'
             if os.path.exists(thumb_path):
                 os.remove(thumb_path)
             shutil.move(temp_path, thumb_path)
-            await event.respond('✅ Thumbnail saved successfully!')
+            await event.respond(
+                "🖼️ <b>Kitni Pyaari Photo Hai!</b> Thumbnail set ho gaya, cutie~ 💋",
+                parse_mode="html",
+            )
         except Exception as e:
             if os.path.exists(temp_path):
                 os.remove(temp_path)
-            await event.respond(f'❌ Error saving thumbnail: {e}')
+            await event.respond(
+                f"❌ Error saving thumbnail: <code>{html.escape(str(e))}</code>",
+                parse_mode="html",
+            )
     else:
-        await event.respond('❌ Please send a photo. Operation cancelled.')
+        await event.respond(
+            "🙈 <b>Cutie, photo bhejni thi!</b> Operation cancel ho gaya~",
+            parse_mode="html",
+        )
 
 
 def generate_random_name(length=7):
@@ -348,4 +479,3 @@ async def rename_file(file, sender, edit=None):
     except Exception as e:
         print(f"Rename error: {e}")
         return file
-        

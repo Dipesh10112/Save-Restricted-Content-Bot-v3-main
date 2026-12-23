@@ -5,25 +5,38 @@
 import secrets
 from shared_client import app
 from pyrogram import filters
-from pyrogram.types import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup
+from pyrogram.enums import ParseMode
+from pyrogram.types import BotCommand
 from config import OWNER_ID
 from utils.func import get_bot_settings
 from utils.shortener import is_valid_url
+from utils.ui import (
+    STYLE_DANGER,
+    STYLE_PRIMARY,
+    STYLE_SUCCESS,
+    btn,
+    edit_styled_message,
+    send_styled_message,
+)
 
 
-async def _contact_buttons(primary_label: str, primary_callback: str) -> InlineKeyboardMarkup:
+async def _contact_buttons(
+    primary_label: str,
+    primary_callback: str,
+    primary_style: str = STYLE_PRIMARY,
+) -> list[list[dict]]:
     settings = await get_bot_settings()
     join_link = settings.get("join_link", "")
     admin_contact = settings.get("admin_contact", "")
-    rows = [[InlineKeyboardButton(primary_label, callback_data=primary_callback)]]
+    rows = [[btn(primary_label, callback_data=primary_callback, style=primary_style)]]
     link_row = []
     if is_valid_url(join_link):
-        link_row.append(InlineKeyboardButton("📢 Join Channel", url=join_link))
+        link_row.append(btn("📢 Join Channel", url=join_link, style=STYLE_PRIMARY))
     if is_valid_url(admin_contact):
-        link_row.append(InlineKeyboardButton("💬 Contact Admin", url=admin_contact))
+        link_row.append(btn("💋 Contact Admin", url=admin_contact, style=STYLE_DANGER))
     if link_row:
         rows.append(link_row)
-    return InlineKeyboardMarkup(rows)
+    return rows
 
 
 async def _plan_text() -> str:
@@ -31,22 +44,28 @@ async def _plan_text() -> str:
     freemium_limit = settings.get("freemium_limit", 0)
     premium_limit = settings.get("premium_limit", 500)
     return (
-        "> 💰 **Plans & Batch Limits**:\n\n"
-        f"🔓 **Freemium (Shortener Verified)**: Up to **{freemium_limit}** messages per batch.\n"
-        f"💎 **Premium (Owner Added)**: Up to **{premium_limit}** messages per batch.\n\n"
-        "💬 **How to buy Premium**: Contact the admin for premium access.\n"
-        "📜 **Terms and Conditions**: Send /terms for details.\n"
+        "💎 <b>Mere VIP &amp; Free Plans, Jaan~</b> 💋\n"
+        "<i>┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄</i>\n"
+        "<i>Batao cutie, mujhse kitna kaam karwana hai? 😉</i>\n\n"
+        "<blockquote>"
+        f"🔓 <b>Freemium (Shortener Verified):</b> Ek baar mein up to <code>{freemium_limit}</code> messages\n"
+        f"💎 <b>Premium (Owner VIP):</b> Ek baar mein up to <code>{premium_limit}</code> messages + Turbo speed ⚡"
+        "</blockquote>\n\n"
+        "💌 <b>VIP Access kaise milega?</b>\n"
+        "Mere Admin ko pyaar se message karo aur apni VIP seat book kar lo 😘\n"
+        "📜 <i>Rules padhne ho toh</i> <code>/terms</code> <i>dabao, sweetie~</i>"
     )
 
 
 TERMS_TEXT = (
-    "> 📜 **Terms and Conditions** 📜\n\n"
-    "✨ We are not responsible for user deeds, and we do not promote copyrighted content. "
-    "If any user engages in such activities, it is solely their responsibility.\n"
-    "✨ Upon purchase, we do not guarantee the uptime, downtime, or the validity of the plan. "
-    "__Authorization and banning of users are at our discretion.__\n"
-    "✨ Payment to us **__does not guarantee__** authorization for the /batch command. "
-    "All decisions regarding authorization are made at our discretion.\n"
+    "📜 <b>Meri Chhoti Si Shartein (Terms)</b> 🌸\n"
+    "<i>┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄</i>\n"
+    "<i>Pyaar apni jagah hai jaan, par kuch cute rules toh maanne padenge na~ 😉</i>\n\n"
+    "<blockquote>"
+    "✨ <b>1.</b> Tum jo bhi content save karte ho uski zimmedari sirf tumhari hai — hum copyrighted content promote nahi karte.\n"
+    "✨ <b>2.</b> Plan lene ke baad uptime, downtime ya validity ki 100% guarantee nahi hoti — access &amp; ban decisions admin ke paas rehte hain.\n"
+    "✨ <b>3.</b> Payment karne ka matlab automatic <code>/batch</code> authorization guarantee nahi hai — final approval admin ka hoga 💕"
+    "</blockquote>"
 )
 
 
@@ -55,36 +74,36 @@ async def set_commands_cmd(_, message):
     if not message.from_user:
         return
     if message.from_user.id not in OWNER_ID:
-        await message.reply("You are not authorized to use this command.")
+        await message.reply("😉 Aww cutie, yeh command sirf mere boss ke liye reserved hai~")
         return
 
     await app.set_bot_commands([
-        BotCommand("start", "🚀 Start the bot"),
-        BotCommand("batch", "🫠 Extract in bulk"),
-        BotCommand("single", "🔗 Process a single link"),
-        BotCommand("login", "🔑 Log into your Telegram account"),
-        BotCommand("setbot", "🧸 Add your bot for handling files"),
-        BotCommand("rembot", "🤨 Remove your custom bot"),
-        BotCommand("logout", "🚪 Log out of your account"),
-        BotCommand("adl", "👻 Download audio from supported sites"),
-        BotCommand("dl", "💀 Download videos from supported sites"),
-        BotCommand("status", "⌛ Check login & premium status"),
-        BotCommand("add", "➕ Add user to premium (Owner)"),
-        BotCommand("rem", "➖ Remove from premium (Owner)"),
-        BotCommand("stats", "📊 Get bot stats (Owner)"),
-        BotCommand("admin", "⚙️ Admin Settings panel (Owner)"),
-        BotCommand("shortener", "🔗 URL shortener panel (Owner)"),
-        BotCommand("genkeys", "🔐 Generate MASTER_KEY & IV_KEY (Owner)"),
-        BotCommand("set", "🛠️ Set bot command menu (Owner)"),
-        BotCommand("settings", "⚙️ Personalize things"),
-        BotCommand("plan", "🗓️ Check premium plans"),
-        BotCommand("terms", "🥺 Terms and conditions"),
-        BotCommand("help", "❓ Command overview"),
-        BotCommand("cancel", "🚫 Cancel login/batch/settings process"),
-        BotCommand("stop", "🚫 Cancel active batch process"),
+        BotCommand("start", "💋 Mujhse pyaar se milo"),
+        BotCommand("batch", "📦 Ek saath dher saari files lo"),
+        BotCommand("single", "🔗 Koi ek link save karo jaan"),
+        BotCommand("login", "🔑 Mere aur kareeb aao (Login)"),
+        BotCommand("setbot", "🤖 Apna custom bot jodo"),
+        BotCommand("rembot", "💔 Custom bot hatao"),
+        BotCommand("logout", "🚪 Thodi der ke liye alvida"),
+        BotCommand("adl", "🎵 Cute MP3 gaane download karo"),
+        BotCommand("dl", "🎬 YT/Insta videos le lo baby"),
+        BotCommand("status", "💖 Apna VIP & login status dekho"),
+        BotCommand("add", "➕ Kisi ko VIP banao (Owner)"),
+        BotCommand("rem", "➖ VIP pass hatao (Owner)"),
+        BotCommand("stats", "📊 Bot stats dekho (Owner)"),
+        BotCommand("admin", "👑 Admin lounge kholo (Owner)"),
+        BotCommand("shortener", "🔗 Shortener panel (Owner)"),
+        BotCommand("genkeys", "🔐 Encryption keys banao (Owner)"),
+        BotCommand("set", "🛠️ Command menu set karo (Owner)"),
+        BotCommand("settings", "🎀 Mere saath settings sajao"),
+        BotCommand("plan", "💎 Mere VIP plans dekho"),
+        BotCommand("terms", "📜 Meri chhoti si shartein"),
+        BotCommand("help", "💌 Meri help guide kholo"),
+        BotCommand("cancel", "🚫 Ongoing kaam roko cutie"),
+        BotCommand("stop", "🛑 Chal raha batch roko"),
     ])
 
-    await message.reply("✅ Commands configured successfully!")
+    await message.reply("💋 **Done boss!** Saare commands menu mein saj gaye hain~ ✨")
 
 
 @app.on_message(filters.command("genkeys") & filters.private)
@@ -92,103 +111,107 @@ async def genkeys_cmd(_, message):
     if not message.from_user:
         return
     if message.from_user.id not in OWNER_ID:
-        await message.reply("You are not authorized to use this command.")
+        await message.reply("😉 Aww sweetheart, yeh secret keys sirf boss ke liye hain~")
         return
     master_key = secrets.token_hex(16)
     iv_key = secrets.token_hex(8)
     await message.reply_text(
-        "🔐 **New Encryption Keys Generated**\n\n"
-        f"**MASTER_KEY:**\n`{master_key}`\n\n"
-        f"**IV_KEY:**\n`{iv_key}`\n\n"
-        "⚠️ **Steps:**\n"
-        "1. Paste these into **Render Dashboard → Environment**.\n"
-        "2. Do **not** change them later (changing invalidates saved user logins).\n"
-        "3. Delete this message after copying for security.",
+        "🔐 <b>Nayi Encryption Keys Ready Hain, Boss~</b> ✨\n"
+        "<i>┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄</i>\n\n"
+        f"🔑 <b>MASTER_KEY:</b>\n<code>{master_key}</code>\n\n"
+        f"🧂 <b>IV_KEY:</b>\n<code>{iv_key}</code>\n\n"
+        "<blockquote>"
+        "⚠️ <b>Important Steps:</b>\n"
+        "1. Inhe <b>Render Dashboard → Environment</b> mein paste karein.\n"
+        "2. Baad mein mat badalna (badalne se saved user logins invalid ho jayenge).\n"
+        "3. Copy karne ke baad security ke liye yeh message delete kar dein 💋"
+        "</blockquote>",
+        parse_mode=ParseMode.HTML,
         protect_content=True,
     )
 
 
 help_pages = [
     (
-        "📝 **Bot Commands Overview (1/2)**:\n\n"
-        "1. **/start**\n"
-        "> Start the bot\n\n"
-        "2. **/help**\n"
-        "> Show all available commands\n\n"
-        "3. **/login**\n"
-        "> Log into the bot for private channel/group access\n\n"
-        "4. **/logout**\n"
-        "> Log out and delete your saved session\n\n"
-        "5. **/setbot `<token>`**\n"
-        "> Register your custom bot token (required for /single and /batch)\n\n"
-        "6. **/rembot**\n"
-        "> Remove your custom bot token\n\n"
-        "7. **/single**\n"
-        "> Process a single Telegram message link\n\n"
-        "8. **/batch**\n"
-        "> Bulk extraction for multiple consecutive posts\n\n"
-        "9. **/cancel**\n"
-        "> Cancel ongoing login, settings, or batch process\n\n"
-        "10. **/stop**\n"
-        "> Cancel active batch process\n"
+        "💌 <b>Meri Sweetheart Guide — Page 1/2</b> 💋\n"
+        "<i>┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄</i>\n"
+        "<i>Kahi kho gaye, handsome? Chalo main haath pakad ke samjhati hoon~ 😘</i>\n\n"
+        "<blockquote>"
+        "1. <b>/start</b> — Mujhe pyaar se bulao ✨\n"
+        "2. <b>/help</b> — Yeh pyari si guide dekho 💌\n"
+        "3. <b>/login</b> — Private channels ke liye mere paas login karo 🔑\n"
+        "4. <b>/logout</b> — Apna saved session delete karo 🚪\n"
+        "5. <b>/setbot</b> <code>&lt;token&gt;</code> — Apna custom bot add karo (/single &amp; /batch ke liye) 🤖\n"
+        "6. <b>/rembot</b> — Apna custom bot token hatao 💔\n"
+        "7. <b>/single</b> — Koi ek Telegram post chupke se save karo 🔗\n"
+        "8. <b>/batch</b> — Ek saath dher saari posts extract karo 📦\n"
+        "9. <b>/cancel</b> — Chal raha login/settings/batch roko 🚫\n"
+        "10. <b>/stop</b> — Active batch ko pyaar se roko 🛑"
+        "</blockquote>"
     ),
     (
-        "📝 **Bot Commands Overview (2/2)**:\n\n"
-        "11. **/dl `<link>`**\n"
-        "> Download videos from yt-dlp supported sites\n\n"
-        "12. **/adl `<link>`**\n"
-        "> Download audio (MP3) from yt-dlp supported sites\n\n"
-        "13. **/settings**\n"
-        "> Set Chat ID (or Topic), Rename Tag, Caption, Replace/Delete Words, Thumbnail, Session Login, Reset\n\n"
-        "14. **/status**\n"
-        "> Check login, custom bot, and premium status\n\n"
-        "15. **/plan**\n"
-        "> View premium plan details\n\n"
-        "16. **/terms**\n"
-        "> Terms and conditions\n\n"
-        "17. **/add `<userID> <value> <unit>`** *(Owner)*\n"
-        "> Grant premium subscription\n\n"
-        "18. **/rem `<userID>`** *(Owner)*\n"
-        "> Remove premium subscription\n\n"
-        "19. **/stats** *(Owner)*\n"
-        "> View bot user and batch statistics\n\n"
-        "20. **/admin** *(Owner)*\n"
-        "> Open Admin Settings (links, limits, tutorial & shortener)\n\n"
-        "21. **/shortener** *(Owner)*\n"
-        "> Open URL shortener ON/OFF, site/API & access hours panel\n\n"
-        "22. **/genkeys** *(Owner)*\n"
-        "> Generate new MASTER_KEY & IV_KEY for Render/env setup\n\n"
-        "23. **/set** *(Owner)*\n"
-        "> Configure the bot command menu in Telegram\n\n"
-        "⚡ **LEO EXTRACTOR**"
-    )
+        "💌 <b>Meri Sweetheart Guide — Page 2/2</b> ✨\n"
+        "<i>┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄</i>\n"
+        "<i>Aur bhi bahut kuch hai mere paas sirf tumhare liye, jaan~ 😉</i>\n\n"
+        "<blockquote>"
+        "11. <b>/dl</b> <code>&lt;link&gt;</code> — YT, Insta, FB wagera se videos download karo 🎬\n"
+        "12. <b>/adl</b> <code>&lt;link&gt;</code> — Seedha MP3 audio nikaal lo 🎵\n"
+        "13. <b>/settings</b> — Chat ID/Topic, Rename Tag, Caption, Words, Thumbnail sajao 🎀\n"
+        "14. <b>/status</b> — Apna login, custom bot &amp; VIP status dekho 💖\n"
+        "15. <b>/plan</b> — Mere VIP &amp; Free plans check karo 💎\n"
+        "16. <b>/terms</b> — Meri chhoti si shartein padho 📜"
+        "</blockquote>\n\n"
+        "👑 <b>Boss Only Commands:</b>\n"
+        "<code>/add</code> • <code>/rem</code> • <code>/stats</code> • <code>/admin</code> • <code>/shortener</code> • <code>/genkeys</code> • <code>/set</code>\n\n"
+        "🌸 <i>Hamesha tumhari,</i> <b>LEO EXTRACTOR 💋</b>"
+    ),
 ]
 
 
-async def _help_keyboard(page_number: int) -> InlineKeyboardMarkup:
+async def _help_keyboard(page_number: int) -> list[list[dict]]:
     settings = await get_bot_settings()
     join_link = settings.get("join_link", "")
+    admin_contact = settings.get("admin_contact", "")
     rows = []
     nav = []
     if page_number > 0:
-        nav.append(InlineKeyboardButton("◀️ Previous", callback_data=f"help_prev_{page_number}"))
+        nav.append(btn("◀️ Previous", callback_data=f"help_prev_{page_number}", style=STYLE_PRIMARY))
     if page_number < len(help_pages) - 1:
-        nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"help_next_{page_number}"))
+        nav.append(btn("Next ▶️", callback_data=f"help_next_{page_number}", style=STYLE_SUCCESS))
     if nav:
         rows.append(nav)
+    links = []
     if is_valid_url(join_link):
-        rows.append([InlineKeyboardButton("📢 Join Channel", url=join_link)])
-    return InlineKeyboardMarkup(rows)
+        links.append(btn("📢 Join Channel", url=join_link, style=STYLE_PRIMARY))
+    if is_valid_url(admin_contact):
+        links.append(btn("💋 Contact Admin", url=admin_contact, style=STYLE_DANGER))
+    if links:
+        rows.append(links)
+    return rows
 
 
 async def send_or_edit_help_page(_, message, page_number, edit=False):
     if page_number < 0 or page_number >= len(help_pages):
         return
-    keyboard = await _help_keyboard(page_number)
+    rows = await _help_keyboard(page_number)
     if edit:
-        await message.edit_text(help_pages[page_number], reply_markup=keyboard)
+        await edit_styled_message(
+            message.chat.id,
+            message.id,
+            help_pages[page_number],
+            rows=rows,
+            parse_mode="HTML",
+            pyro_message=message,
+        )
     else:
-        await message.reply(help_pages[page_number], reply_markup=keyboard)
+        await send_styled_message(
+            message.chat.id,
+            help_pages[page_number],
+            rows=rows,
+            parse_mode="HTML",
+            reply_to_message_id=message.id,
+            pyro_message=message,
+        )
 
 
 @app.on_message(filters.command("help"))
@@ -202,7 +225,7 @@ async def help_cmd(client, message):
 async def help_button_callback(client, callback_query):
     if not callback_query.from_user or not callback_query.message:
         return
-    await callback_query.answer()
+    await callback_query.answer("💌 Opening my secret guide~")
     await send_or_edit_help_page(client, callback_query.message, 0, edit=False)
 
 
@@ -223,21 +246,53 @@ async def on_help_navigation(client, callback_query):
 
 @app.on_message(filters.command("terms") & filters.private)
 async def terms(client, message):
-    await message.reply_text(TERMS_TEXT, reply_markup=await _contact_buttons("📋 See Plans", "see_plan"))
+    rows = await _contact_buttons("💎 See Plans", "see_plan", primary_style=STYLE_SUCCESS)
+    await send_styled_message(
+        message.chat.id,
+        TERMS_TEXT,
+        rows=rows,
+        parse_mode="HTML",
+        reply_to_message_id=message.id,
+        pyro_message=message,
+    )
 
 
 @app.on_message(filters.command("plan") & filters.private)
 async def plan(client, message):
-    await message.reply_text(await _plan_text(), reply_markup=await _contact_buttons("📜 See Terms", "see_terms"))
+    rows = await _contact_buttons("📜 See Terms", "see_terms", primary_style=STYLE_PRIMARY)
+    await send_styled_message(
+        message.chat.id,
+        await _plan_text(),
+        rows=rows,
+        parse_mode="HTML",
+        reply_to_message_id=message.id,
+        pyro_message=message,
+    )
 
 
 @app.on_callback_query(filters.regex(r"^see_plan$"))
 async def see_plan(client, callback_query):
-    await callback_query.message.edit_text(await _plan_text(), reply_markup=await _contact_buttons("📜 See Terms", "see_terms"))
+    rows = await _contact_buttons("📜 See Terms", "see_terms", primary_style=STYLE_PRIMARY)
+    await edit_styled_message(
+        callback_query.message.chat.id,
+        callback_query.message.id,
+        await _plan_text(),
+        rows=rows,
+        parse_mode="HTML",
+        pyro_message=callback_query.message,
+    )
     await callback_query.answer()
 
 
 @app.on_callback_query(filters.regex(r"^see_terms$"))
 async def see_terms(client, callback_query):
-    await callback_query.message.edit_text(TERMS_TEXT, reply_markup=await _contact_buttons("📋 See Plans", "see_plan"))
+    rows = await _contact_buttons("💎 See Plans", "see_plan", primary_style=STYLE_SUCCESS)
+    await edit_styled_message(
+        callback_query.message.chat.id,
+        callback_query.message.id,
+        TERMS_TEXT,
+        rows=rows,
+        parse_mode="HTML",
+        pyro_message=callback_query.message,
+    )
     await callback_query.answer()

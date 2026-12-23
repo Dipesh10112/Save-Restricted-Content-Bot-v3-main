@@ -6,10 +6,9 @@ import secrets
 from urllib.parse import parse_qs, urlparse
 
 import aiohttp
-from pyrogram.types import InlineKeyboardButton as KB, InlineKeyboardMarkup as KM
-from telethon import Button
 
 from utils.func import create_verify_token, get_bot_settings, get_shortener_config
+from utils.ui import STYLE_DANGER, STYLE_PRIMARY, STYLE_SUCCESS, btn
 
 _BOT_USERNAME_CACHE: str = ""
 HOUR_PRESETS = (1, 2, 4, 6, 12, 24, 48)
@@ -102,38 +101,44 @@ async def shorten_url(destination_url: str, api_url: str = "", api_key: str = ""
     return ""
 
 
+def _build_link_row(join_link: str, admin_contact: str) -> list[dict]:
+    link_row = []
+    if is_valid_url(join_link):
+        link_row.append(btn("📢 Join Channel", url=join_link, style=STYLE_PRIMARY))
+    if is_valid_url(admin_contact):
+        link_row.append(btn("💋 Contact Admin", url=admin_contact, style=STYLE_DANGER))
+    return link_row
+
+
 async def _build_prompt_parts(
     client,
     user_id: int,
     user_name: str = "User",
     extra_notice: str = "",
-) -> tuple[str, list[list[tuple[str, str]]]]:
+) -> tuple[str, list[list[dict]]]:
     cfg = await get_shortener_config()
     settings = await get_bot_settings()
     join_link = settings.get("join_link", "")
     admin_contact = settings.get("admin_contact", "")
     tutorial_video = settings.get("tutorial_video", "")
 
-    safe_name = html.escape(str(user_name or "User"))
+    safe_name = html.escape(str(user_name or "Cutie"))
     uid = int(user_id)
-    rows: list[list[tuple[str, str]]] = []
+    rows: list[list[dict]] = []
 
-    def _add_links():
-        link_row = []
-        if is_valid_url(join_link):
-            link_row.append(("📢 Join Channel", join_link))
-        if is_valid_url(admin_contact):
-            link_row.append(("💬 Contact Admin", admin_contact))
-        if link_row:
-            rows.append(link_row)
+    link_row = _build_link_row(join_link, admin_contact)
 
     if not cfg.get("enabled"):
-        _add_links()
+        if link_row:
+            rows.append(link_row)
         denied_text = (
-            f"🚫 <b>Access Denied!</b>\n\n"
-            f"Hello <b>{safe_name}</b> (<code>{uid}</code>),\n"
-            f"This bot requires premium access.\n"
-            f"📩 <i>Share your User ID (<code>{uid}</code>) with the admin to get access.</i>"
+            f"💔 <b>Aww Sorry, {safe_name}…</b>\n"
+            f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+            f"<blockquote>"
+            f"🔒 Tumhare paas abhi mera VIP pass nahi hai, jaan~ 😘\n"
+            f"🆔 <b>User ID:</b> <code>{uid}</code>"
+            f"</blockquote>\n\n"
+            f"💌 <i>Admin ko apna User ID bhejkar access le lo, phir main poori tarah tumhari~ ✨</i>"
         )
         return denied_text, rows
 
@@ -145,27 +150,37 @@ async def _build_prompt_parts(
 
     notice_block = f"{extra_notice}\n\n" if extra_notice else ""
     if short_link:
-        rows.append([(f"🔗 Verify Now ({hours_lbl} Access)", short_link)])
+        rows.append([btn(f"💋 Verify Now ({hours_lbl})", url=short_link, style=STYLE_SUCCESS)])
         if is_valid_url(tutorial_video):
-            rows.append([("📺 How to Verify", tutorial_video)])
-        _add_links()
+            rows.append([btn("📺 How to Verify", url=tutorial_video, style=STYLE_PRIMARY)])
+        if link_row:
+            rows.append(link_row)
         text = (
             f"{notice_block}"
-            f"🔐 <b>Verification Required!</b>\n\n"
-            f"Hello <b>{safe_name}</b> (<code>{uid}</code>),\n"
-            f"Bot use karne ke liye niche diye gaye <b>Verify Now</b> link ko open karke verification complete karein.\n\n"
-            f"⏳ <b>Access Validity:</b> <code>{hours_lbl}</code>\n"
-            f"🔁 <i>{hours_lbl} complete hone ke baad access expire ho jayega aur aapko dobara verify karna hoga.</i>"
+            f"💖 <b>Sirf Ek Chhota Sa Step, {safe_name}~</b>\n"
+            f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+            f"<i>Uff, itna cute chehra aur itni jaldi? Pehle apni verification poori kar lo, jaan 😘</i>\n\n"
+            f"<blockquote>"
+            f"🆔 <b>Your ID:</b> <code>{uid}</code>\n"
+            f"⏳ <b>Romantic Pass Validity:</b> <code>{hours_lbl}</code>\n"
+            f"✨ Niche <b>Verify Now</b> dabao aur seedha mere paas aa jao~"
+            f"</blockquote>\n\n"
+            f"🔁 <i>{hours_lbl} ke baad pass khatam hoga toh phir se milne aa jaana 😉</i>"
         )
         return text, rows
 
     if bot_username:
-        rows.append([("🔄 Retry /start", f"https://t.me/{bot_username}")])
-    _add_links()
+        rows.append([btn("🔄 Retry /start", url=f"https://t.me/{bot_username}", style=STYLE_SUCCESS)])
+    if link_row:
+        rows.append(link_row)
     err_text = (
         f"{notice_block}"
-        f"⚠️ <b>Verification Link Generate Nahi Ho Saka!</b>\n\n"
-        f"Shortener server abhi respond nahi kar raha hai. Thodi der baad dubara <code>/start</code> bhejein ya Admin se contact karein."
+        f"🥺 <b>Oops Jaan! Link Ban Nahi Paaya…</b>\n"
+        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        f"<blockquote>"
+        f"Shortener server abhi thoda nakhre dikha raha hai 💔\n"
+        f"Thodi der baad dubara <code>/start</code> bhejo ya Admin se baat kar lo, baby~"
+        f"</blockquote>"
     )
     return err_text, rows
 
@@ -174,35 +189,34 @@ async def build_generate_key_prompt(
     user_id: int,
     user_name: str = "User",
     extra_notice: str = "",
-) -> tuple[str, KM]:
+) -> tuple[str, list[list[dict]]]:
     """Fast /start prompt before calling the shortener API: shows a Generate Key button."""
     cfg = await get_shortener_config()
     settings = await get_bot_settings()
     join_link = settings.get("join_link", "")
     admin_contact = settings.get("admin_contact", "")
     hours_lbl = format_hours_label(cfg["expire_hours"])
-    safe_name = html.escape(str(user_name or "User"))
+    safe_name = html.escape(str(user_name or "Cutie"))
     uid = int(user_id)
 
-    rows = [[KB("🔑 Generate Key", callback_data="verify_gen_key")]]
-    link_row = []
-    if is_valid_url(join_link):
-        link_row.append(KB("📢 Join Channel", url=join_link))
-    if is_valid_url(admin_contact):
-        link_row.append(KB("💬 Contact Admin", url=admin_contact))
+    rows = [[btn("🔑 Generate Secret Key 💋", callback_data="verify_gen_key", style=STYLE_SUCCESS)]]
+    link_row = _build_link_row(join_link, admin_contact)
     if link_row:
         rows.append(link_row)
 
     notice_block = f"{extra_notice}\n\n" if extra_notice else ""
     text = (
         f"{notice_block}"
-        f"🔐 <b>Verification Required!</b>\n\n"
-        f"Hello <b>{safe_name}</b> (<code>{uid}</code>),\n"
-        f"Bot use karne ke liye pehle niche <b>Generate Key</b> button dabakar apna verification link banayein.\n\n"
-        f"⏳ <b>Access Validity:</b> <code>{hours_lbl}</code>\n"
-        f"🔁 <i>{hours_lbl} ke baad access expire hone par aapko dobara verify karna hoga.</i>"
+        f"🔐 <b>Secret Pass Required, {safe_name}~</b> ✨\n"
+        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        f"<i>Hey cutie, mujhse baatein karne aur files paane ke liye pehle niche wali key bana lo na~ 😘</i>\n\n"
+        f"<blockquote>"
+        f"🆔 <b>Your ID:</b> <code>{uid}</code>\n"
+        f"⏳ <b>Pass Duration:</b> <code>{hours_lbl}</code>\n"
+        f"🌹 Button dabao aur bas 10 sec mein mere saath aa jao~"
+        f"</blockquote>"
     )
-    return text, KM(rows)
+    return text, rows
 
 
 async def build_verification_prompt(
@@ -210,10 +224,8 @@ async def build_verification_prompt(
     user_id: int,
     user_name: str = "User",
     extra_notice: str = "",
-) -> tuple[str, KM | None]:
-    text, rows = await _build_prompt_parts(client, user_id, user_name=user_name, extra_notice=extra_notice)
-    kb = KM([[KB(lbl, url=url) for lbl, url in row] for row in rows]) if rows else None
-    return text, kb
+) -> tuple[str, list[list[dict]]]:
+    return await _build_prompt_parts(client, user_id, user_name=user_name, extra_notice=extra_notice)
 
 
 async def build_telethon_verification_prompt(
@@ -221,10 +233,8 @@ async def build_telethon_verification_prompt(
     user_id: int,
     user_name: str = "User",
     extra_notice: str = "",
-) -> tuple[str, list | None]:
-    text, rows = await _build_prompt_parts(client, user_id, user_name=user_name, extra_notice=extra_notice)
-    buttons = [[Button.url(lbl, url) for lbl, url in row] for row in rows] if rows else None
-    return text, buttons
+) -> tuple[str, list[list[dict]]]:
+    return await _build_prompt_parts(client, user_id, user_name=user_name, extra_notice=extra_notice)
 
 
 def normalize_shortener_api_url(raw: str) -> str:
@@ -272,49 +282,117 @@ def parse_shortener_site_input(raw_text: str) -> tuple[str, str]:
     return api_url, api_key
 
 
-def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str = "") -> tuple[str, KM]:
-    """Build Owner Admin Settings dashboard (links, limits, tutorial video, shortener)."""
+def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str = "") -> tuple[str, list[list[dict]]]:
+    """Build Owner Admin Settings dashboard with colored buttons."""
     join_link = settings.get("join_link") or "Not Set"
     admin_contact = settings.get("admin_contact") or "Not Set"
     tutorial_video = settings.get("tutorial_video") or "Not Set"
     free_lim = settings.get("freemium_limit", 0)
+    free_delay = settings.get("freemium_delay", 10.0)
+    free_fast = "⚡ ON" if settings.get("freemium_fast") else "OFF"
     prem_lim = settings.get("premium_limit", 500)
-    sh_status = "🟢 ON" if shortener_cfg.get("enabled") else "🔴 OFF"
+    prem_delay = settings.get("premium_delay", 0.5)
+    prem_fast = "⚡ ON" if settings.get("premium_fast", True) else "OFF"
+    sh_on = bool(shortener_cfg.get("enabled"))
+    sh_status = "🟢 ON" if sh_on else "🔴 OFF"
     sh_hrs = format_hours_label(shortener_cfg.get("expire_hours", 4.0))
 
     prefix = f"{notice}\n\n" if notice else ""
     text = (
         f"{prefix}"
-        f"⚙️ <b>Admin Settings Panel</b>\n\n"
+        f"👑 <b>Admin Control Studio</b> ✨\n"
+        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        f"<i>Sab kuch tumhare ishaare pe chalta hai, boss~ 😉</i>\n\n"
+        f"<blockquote>"
         f"📢 <b>Join Channel:</b> <code>{html.escape(join_link)}</code>\n"
         f"💬 <b>Admin Contact:</b> <code>{html.escape(admin_contact)}</code>\n"
         f"📺 <b>Tutorial Video:</b> <code>{html.escape(tutorial_video)}</code>\n"
-        f"📥 <b>Freemium Limit:</b> <code>{free_lim}</code>\n"
-        f"💎 <b>Premium Limit:</b> <code>{prem_lim}</code>\n"
-        f"🔗 <b>URL Shortener:</b> {sh_status} (<code>{sh_hrs}</code>)\n\n"
-        f"<i>Kisi bhi setting ko direct update karne ke liye neeche button dabaye:</i>"
+        f"🔗 <b>URL Shortener:</b> {sh_status} (<code>{sh_hrs}</code>)"
+        f"</blockquote>\n\n"
+        f"🆓 <b>Freemium:</b> Limit <code>{free_lim}</code> • Delay <code>{free_delay:g}s</code> • Fast: <code>{free_fast}</code>\n"
+        f"💎 <b>Premium:</b> Limit <code>{prem_lim}</code> • Delay <code>{prem_delay:g}s</code> • Fast: <code>{prem_fast}</code>\n\n"
+        f"<i>Niche colored buttons se direct update karein:</i>"
     )
 
-    kb = KM([
+    rows = [
         [
-            KB("📢 Join Link", callback_data="admin_cb:join_link"),
-            KB("💬 Admin Contact", callback_data="admin_cb:admin_contact"),
+            btn("📢 Join Link", callback_data="admin_cb:join_link", style=STYLE_PRIMARY),
+            btn("💬 Admin Contact", callback_data="admin_cb:admin_contact", style=STYLE_PRIMARY),
         ],
         [
-            KB("📥 Freemium Limit", callback_data="admin_cb:freemium_limit"),
-            KB("💎 Premium Limit", callback_data="admin_cb:premium_limit"),
+            btn("📺 Tutorial Video", callback_data="admin_cb:tutorial_video", style=STYLE_PRIMARY),
+            btn("🔗 URL Shortener", callback_data="shortener_cb:panel", style=STYLE_SUCCESS if sh_on else STYLE_DANGER),
         ],
         [
-            KB("📺 Tutorial Video", callback_data="admin_cb:tutorial_video"),
-            KB("🔗 URL Shortener", callback_data="shortener_cb:panel"),
+            btn("🆓 Freemium Controls", callback_data="tier_cb:freemium:panel", style=STYLE_PRIMARY),
+            btn("💎 Premium Controls", callback_data="tier_cb:premium:panel", style=STYLE_SUCCESS),
         ],
-        [KB("❌ Close", callback_data="admin_cb:close")],
-    ])
-    return text, kb
+        [btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER)],
+    ]
+    return text, rows
 
 
-def render_shortener_admin_panel(cfg: dict, notice: str = "") -> tuple[str, KM]:
-    """Build Owner URL Shortener management text & inline buttons."""
+def render_tier_panel(settings: dict, tier: str, notice: str = "") -> tuple[str, list[list[dict]]]:
+    """Build live feature/speed control panel for 'freemium' or 'premium' tier."""
+    is_prem = tier == "premium"
+    title = "💎 Premium Tier Controls" if is_prem else "🆓 Freemium Tier Controls"
+    desc = (
+        "Owner &amp; /add VIP users ke liye settings"
+        if is_prem
+        else "URL Shortener verified / free users ke liye settings"
+    )
+    limit = settings.get(f"{tier}_limit", 500 if is_prem else 0)
+    delay = settings.get(f"{tier}_delay", 0.5 if is_prem else 10.0)
+    fast = bool(settings.get(f"{tier}_fast", is_prem))
+    workers = settings.get(f"{tier}_workers", 8 if is_prem else 1)
+    ytdl = bool(settings.get(f"{tier}_ytdl", True))
+
+    prefix = f"{notice}\n\n" if notice else ""
+    text = (
+        f"{prefix}"
+        f"✨ <b>{title}</b>\n"
+        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        f"<i>{desc}</i>\n\n"
+        f"<blockquote>"
+        f"📥 <b>Batch Limit:</b> <code>{limit}</code>\n"
+        f"⏱ <b>Batch Delay:</b> <code>{delay:g}s</code>\n"
+        f"⚡ <b>Parallel Speed:</b> {'🟢 ON' if fast else '🔴 OFF'}\n"
+        f"🔀 <b>Workers:</b> <code>{workers}</code> <i>(1–16)</i>\n"
+        f"🎬 <b>YT/Insta (/dl &amp; /adl):</b> {'🟢 ON' if ytdl else '🔴 OFF'}"
+        f"</blockquote>\n\n"
+        f"<i>Live update karne ke liye button dabaye (no redeploy needed):</i>"
+    )
+
+    rows = [
+        [
+            btn("📥 Batch Limit", callback_data=f"tier_cb:{tier}:limit", style=STYLE_PRIMARY),
+            btn("⏱ Batch Delay", callback_data=f"tier_cb:{tier}:delay", style=STYLE_PRIMARY),
+        ],
+        [
+            btn(
+                f"⚡ Fast: {'ON' if fast else 'OFF'}",
+                callback_data=f"tier_cb:{tier}:toggle_fast",
+                style=STYLE_SUCCESS if fast else STYLE_DANGER,
+            ),
+            btn(f"🔀 Workers ({workers})", callback_data=f"tier_cb:{tier}:workers", style=STYLE_PRIMARY),
+        ],
+        [
+            btn(
+                f"🎬 /dl & /adl: {'ON' if ytdl else 'OFF'}",
+                callback_data=f"tier_cb:{tier}:toggle_ytdl",
+                style=STYLE_SUCCESS if ytdl else STYLE_DANGER,
+            ),
+        ],
+        [
+            btn("⚙️ Admin Settings", callback_data="admin_cb:panel", style=STYLE_PRIMARY),
+            btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER),
+        ],
+    ]
+    return text, rows
+
+
+def render_shortener_admin_panel(cfg: dict, notice: str = "") -> tuple[str, list[list[dict]]]:
+    """Build Owner URL Shortener management text & colored inline buttons."""
     enabled = bool(cfg.get("enabled"))
     api_url = str(cfg.get("api_url") or "Not Set")
     key = str(cfg.get("api_key") or "")
@@ -331,30 +409,41 @@ def render_shortener_admin_panel(cfg: dict, notice: str = "") -> tuple[str, KM]:
 
     text = (
         f"{prefix}"
-        f"🔐 <b>URL Shortener &amp; Validity Panel</b>\n\n"
+        f"🔗 <b>URL Shortener &amp; Validity Panel</b>\n"
+        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        f"<blockquote>"
         f"📡 <b>Status:</b> {'🟢 ON' if enabled else '🔴 OFF'}\n"
         f"🌐 <b>Shortener API:</b> <code>{html.escape(api_url)}</code>\n"
         f"🔑 <b>API Key:</b> <code>{html.escape(masked)}</code>\n"
-        f"⏳ <b>Access Validity:</b> <code>{format_hours_label(cur_hrs)}</code>\n"
+        f"⏳ <b>Access Validity:</b> <code>{format_hours_label(cur_hrs)}</code>"
+        f"</blockquote>\n"
         f"{missing_hint}\n"
-        f"<i>Neeche buttons se shortener ON/OFF, website/API change, ya hours select karein:</i>"
+        f"<i>Niche buttons se shortener ON/OFF, site/API ya validity hours set karein:</i>"
     )
 
     toggle_lbl = "🔴 Turn OFF" if enabled else "🟢 Turn ON"
+    toggle_style = STYLE_DANGER if enabled else STYLE_SUCCESS
     row1 = [
-        KB(toggle_lbl, callback_data="shortener_cb:toggle"),
-        KB("🌐 Change Site / API", callback_data="shortener_cb:set_site"),
+        btn(toggle_lbl, callback_data="shortener_cb:toggle", style=toggle_style),
+        btn("🌐 Change Site / API", callback_data="shortener_cb:set_site", style=STYLE_PRIMARY),
     ]
 
-    def _hr_btn(h: float) -> KB:
-        mark = "✅ " if abs(cur_hrs - float(h)) < 0.01 else ""
+    def _hr_btn(h: float) -> dict:
+        selected = abs(cur_hrs - float(h)) < 0.01
+        mark = "✅ " if selected else ""
         lbl = f"{mark}{int(h)}h" if float(h).is_integer() else f"{mark}{h}h"
-        return KB(lbl, callback_data=f"shortener_cb:hrs:{h:g}")
+        return btn(
+            lbl,
+            callback_data=f"shortener_cb:hrs:{h:g}",
+            style=STYLE_SUCCESS if selected else STYLE_PRIMARY,
+        )
 
     row2 = [_hr_btn(h) for h in HOUR_PRESETS[:4]]
-    row3 = [_hr_btn(h) for h in HOUR_PRESETS[4:]] + [KB("✏️ Custom Hrs", callback_data="shortener_cb:hrs_custom")]
-    row4 = [
-        KB("⚙️ Admin Settings", callback_data="admin_cb:panel"),
-        KB("❌ Close", callback_data="shortener_cb:close"),
+    row3 = [_hr_btn(h) for h in HOUR_PRESETS[4:]] + [
+        btn("✏️ Custom Hrs", callback_data="shortener_cb:hrs_custom", style=STYLE_PRIMARY)
     ]
-    return text, KM([row1, row2, row3, row4])
+    row4 = [
+        btn("⚙️ Admin Settings", callback_data="admin_cb:panel", style=STYLE_PRIMARY),
+        btn("❌ Close", callback_data="shortener_cb:close", style=STYLE_DANGER),
+    ]
+    return text, [row1, row2, row3, row4]
