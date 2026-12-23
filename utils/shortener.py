@@ -7,7 +7,14 @@ from urllib.parse import parse_qs, urlparse
 
 import aiohttp
 
-from utils.func import create_verify_token, get_bot_settings, get_shortener_config
+from config import OWNER_ID
+from utils.func import (
+    START_CAPTION,
+    create_verify_token,
+    get_bot_settings,
+    get_shortener_config,
+    has_bot_access,
+)
 from utils.ui import STYLE_DANGER, STYLE_PRIMARY, STYLE_SUCCESS, btn
 
 _BOT_USERNAME_CACHE: str = ""
@@ -99,6 +106,33 @@ async def shorten_url(destination_url: str, api_url: str = "", api_key: str = ""
             except Exception as e:
                 print(f"Shortener request failed ({api_url}): {e}", flush=True)
     return ""
+
+
+def build_home_rows(user_id: int, settings: dict) -> list[list[dict]]:
+    """Build standard /start Home inline buttons."""
+    join_link = settings.get("join_link", "")
+    admin_contact = settings.get("admin_contact", "")
+    rows = [[
+        btn("🔑 Login", callback_data="start_login", style=STYLE_SUCCESS),
+        btn("❓ Help", callback_data="start_help", style=STYLE_PRIMARY),
+    ]]
+    link_row = _build_link_row(join_link, admin_contact)
+    if link_row:
+        rows.append(link_row)
+    if int(user_id) in OWNER_ID:
+        rows.append([btn("⚙️ Admin Settings", callback_data="admin_cb:open", style=STYLE_PRIMARY)])
+    return rows
+
+
+async def build_home_screen(user_id: int, user_name: str = "Cutie") -> tuple[str, list[list[dict]]]:
+    """Build the main /start Home screen (or shortener gate if unverified)."""
+    uid = int(user_id)
+    if not await has_bot_access(uid):
+        cfg = await get_shortener_config()
+        if cfg.get("enabled"):
+            return await build_generate_key_prompt(uid, user_name=user_name)
+    settings = await get_bot_settings()
+    return START_CAPTION, build_home_rows(uid, settings)
 
 
 def _build_link_row(join_link: str, admin_contact: str) -> list[dict]:
@@ -335,7 +369,10 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
             btn("🆓 Freemium Controls", callback_data="tier_cb:freemium:panel", style=STYLE_PRIMARY),
             btn("💎 Premium Controls", callback_data="tier_cb:premium:panel", style=STYLE_SUCCESS),
         ],
-        [btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER)],
+        [
+            btn("🔙 Back", callback_data="start_home", style=STYLE_PRIMARY),
+            btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER),
+        ],
     ]
     return text, rows
 
@@ -392,7 +429,7 @@ def render_tier_panel(settings: dict, tier: str, notice: str = "") -> tuple[str,
             ),
         ],
         [
-            btn("⚙️ Admin Settings", callback_data="admin_cb:panel", style=STYLE_PRIMARY),
+            btn("🔙 Back", callback_data="admin_cb:panel", style=STYLE_PRIMARY),
             btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER),
         ],
     ]
@@ -451,7 +488,7 @@ def render_shortener_admin_panel(cfg: dict, notice: str = "") -> tuple[str, list
         btn("✏️ Custom Hrs", callback_data="shortener_cb:hrs_custom", style=STYLE_PRIMARY)
     ]
     row4 = [
-        btn("⚙️ Admin Settings", callback_data="admin_cb:panel", style=STYLE_PRIMARY),
+        btn("🔙 Back", callback_data="admin_cb:panel", style=STYLE_PRIMARY),
         btn("❌ Close", callback_data="shortener_cb:close", style=STYLE_DANGER),
     ]
     return text, [row1, row2, row3, row4]

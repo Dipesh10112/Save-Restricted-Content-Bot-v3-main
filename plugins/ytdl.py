@@ -38,7 +38,7 @@ from utils.func import (
     get_video_metadata,
     screenshot,
 )
-from utils.shortener import build_telethon_verification_prompt
+from utils.shortener import build_home_screen, build_telethon_verification_prompt
 from utils.ui import (
     STYLE_DANGER,
     STYLE_PRIMARY,
@@ -754,7 +754,10 @@ async def dl_handler(event):
 
         if audio_opt:
             rows.append([btn(audio_opt[0][1], callback_data=f"ytdl_cb:{token}:audio", style=STYLE_SUCCESS)])
-        rows.append([btn("❌ Cancel", callback_data=f"ytdl_cb:{token}:cancel", style=STYLE_DANGER)])
+        rows.append([
+            btn("🔙 Back", callback_data=f"ytdl_cb:{token}:back", style=STYLE_PRIMARY),
+            btn("❌ Cancel", callback_data=f"ytdl_cb:{token}:cancel", style=STYLE_DANGER),
+        ])
 
         card_text = (
             f"🎬 <b>Quality Choose Karo, Cutie~</b> 💋\n"
@@ -813,6 +816,21 @@ async def ytdl_quality_callback(pyro_client, query):
         return
     if int(entry["user_id"]) != uid:
         await query.answer("🙈 Cutie, yeh tumhara link nahi hai~ Apna /dl bhejo!", show_alert=True)
+        return
+
+    if choice == "back":
+        _pending_ytdl.pop(token, None)
+        await query.answer("🏠 Back to Home~")
+        uname = query.from_user.first_name or "Cutie"
+        home_text, home_rows = await build_home_screen(uid, user_name=uname)
+        await edit_styled_message(
+            query.message.chat.id,
+            query.message.id,
+            home_text,
+            rows=home_rows,
+            parse_mode="HTML",
+            pyro_message=query.message,
+        )
         return
 
     if choice == "cancel":

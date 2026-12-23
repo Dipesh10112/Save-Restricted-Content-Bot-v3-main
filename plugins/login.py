@@ -16,6 +16,8 @@ from utils.encrypt import ecs, dcs
 from plugins.batch import UB, UC, IGNORED_COMMANDS
 from utils.custom_filters import login_in_progress, set_user_step, get_user_step
 from utils.fast_transfer import close_client_media_sessions
+from utils.shortener import build_home_screen
+from utils.ui import STYLE_PRIMARY, btn, edit_styled_message, send_styled_message
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -25,6 +27,33 @@ STEP_PHONE = 1
 STEP_CODE = 2
 STEP_PASSWORD = 3
 login_cache = {}
+LOGIN_BACK_ROWS = [[btn("🔙 Back", callback_data="login_back", style=STYLE_PRIMARY)]]
+
+
+async def _clear_login_state(user_id: int):
+    old_cache = login_cache.pop(user_id, None)
+    if old_cache and 'temp_client' in old_cache:
+        try:
+            await old_cache['temp_client'].disconnect()
+        except Exception:
+            pass
+    set_user_step(user_id, None)
+
+
+def _to_msg_ref(sent_obj, fallback_chat_id: int) -> dict | None:
+    if isinstance(sent_obj, dict) and "message_id" in sent_obj:
+        return {
+            "chat_id": int((sent_obj.get("chat") or {}).get("id") or fallback_chat_id),
+            "message_id": int(sent_obj["message_id"]),
+            "pyro_msg": None,
+        }
+    if getattr(sent_obj, "id", None) and getattr(sent_obj, "chat", None):
+        return {
+            "chat_id": int(sent_obj.chat.id),
+            "message_id": int(sent_obj.id),
+            "pyro_msg": sent_obj,
+        }
+    return None
 
 
 async def _safe_delete(message):
@@ -78,26 +107,44 @@ async def _delete_later(message, delay=5):
 
 
 async def start_login_flow(message, user_id, delete_source=True):
-    old_cache = login_cache.pop(user_id, None)
-    if old_cache and 'temp_client' in old_cache:
-        try:
-            await old_cache['temp_client'].disconnect()
-        except Exception:
-            pass
+    await _clear_login_state(user_id)
     set_user_step(user_id, STEP_PHONE)
     if delete_source:
         await _safe_delete(message)
-    status_msg = await message.reply(
+    sent = await send_styled_message(
+        message.chat.id,
         "💋 <b>Apna Number Bhejo Na, Handsome~</b> 📱\n"
         "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
         "<blockquote>"
         "✨ Country code ke saath apna Telegram phone number bhejo, promise kisi ko nahi bataungi 😉\n"
         "📌 <b>Example:</b> <code>+12345678900</code>"
         "</blockquote>\n\n"
-        "<i>(Mood badle toh <code>/cancel</code> bhej dena, jaan~)</i>",
-        parse_mode=ParseMode.HTML,
+        "<i>(Mood badle toh <code>/cancel</code> ya niche Back dabao, jaan~)</i>",
+        rows=LOGIN_BACK_ROWS,
+        parse_mode="HTML",
+        reply_to_message_id=None if delete_source else message.id,
+        pyro_client=bot,
     )
-    login_cache[user_id] = {'status_msg': status_msg}
+    login_cache[user_id] = {'status_msg': _to_msg_ref(sent, message.chat.id)}
+
+
+@bot.on_callback_query(filters.regex(r"^login_back$"))
+async def login_back_callback(client, callback_query):
+    if not callback_query.from_user or not callback_query.message:
+        return
+    uid = callback_query.from_user.id
+    uname = callback_query.from_user.first_name or "Cutie"
+    await _clear_login_state(uid)
+    await callback_query.answer("🏠 Back to Home~")
+    home_text, home_rows = await build_home_screen(uid, user_name=uname)
+    await edit_styled_message(
+        callback_query.message.chat.id,
+        callback_query.message.id,
+        home_text,
+        rows=home_rows,
+        parse_mode="HTML",
+        pyro_message=callback_query.message,
+    )
 
 
 @bot.on_message(filters.command('login') & filters.private)
@@ -171,7 +218,8 @@ async def handle_login_steps(client, message):
     cache = login_cache.setdefault(user_id, {})
     status_msg = cache.get('status_msg')
     if not status_msg:
-        status_msg = await message.reply('✨ <i>Ek second ruko, jaan~</i>', parse_mode=ParseMode.HTML)
+        sent_fb = await message.reply('✨ <i>Ek second ruko, jaan~</i>', parse_mode=ParseMode.HTML)
+        status_msg = _to_msg_ref(sent_fb, message.chat.id)
         cache['status_msg'] = status_msg
 
     try:
@@ -180,10 +228,11 @@ async def handle_login_steps(client, message):
                 await edit_message_safely(
                     status_msg,
                     "🙈 <b>Arre cutie!</b> Phone number <code>+</code> aur country code se shuru karo na~\n"
-                    "Example: <code>+919876543210</code>"
+                    "Example: <code>+919876543210</code>",
+                    rows=LOGIN_BACK_ROWS,
                 )
                 return
-            await edit_message_safely(status_msg, "💫 <i>Tumhara number check kar rahi hoon, jaan~</i>")
+            await edit_message_safely(status_msg, "💫 <i>Tumhara number check kar rahi hoon, jaan~</i>", rows=LOGIN_BACK_ROWS)
             temp_client = Client(
                 f'temp_{user_id}',
                 api_id=API_ID,
@@ -205,7 +254,8 @@ async def handle_login_steps(client, message):
                     "<blockquote>"
                     "Jo code aaya hai usse space dekar bhejo na, jaise:\n"
                     "<code>1 2 3 4 5</code> 😘"
-                    "</blockquote>"
+                    "</blockquote>",
+                    rows=LOGIN_BACK_ROWS,
                 )
             except BadRequest as e:
                 await edit_message_safely(
@@ -231,7 +281,7 @@ async def handle_login_steps(client, message):
                 set_user_step(user_id, None)
                 return
             try:
-                await edit_message_safely(status_msg, "💖 <i>Code verify kar rahi hoon, bas ek pal, jaan~</i>")
+                await edit_message_safely(status_msg, "💖 <i>Code verify kar rahi hoon, bas ek pal, jaan~</i>", rows=LOGIN_BACK_ROWS)
                 await temp_client.sign_in(phone, phone_code_hash, code)
                 session_string = await temp_client.export_session_string()
                 encrypted_session = ecs(session_string)
@@ -252,7 +302,8 @@ async def handle_login_steps(client, message):
                     status_msg,
                     "🔒 <b>Ooh, Secretive Boy! 2-Step Verification Laga Rakha Hai?</b> 😉\n"
                     "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
-                    "Chupke se apna password bhejo, promise kisi se nahi kahungi~ 💋"
+                    "Chupke se apna password bhejo, promise kisi se nahi kahungi~ 💋",
+                    rows=LOGIN_BACK_ROWS,
                 )
             except (PhoneCodeInvalid, PhoneCodeExpired) as e:
                 await edit_message_safely(
@@ -275,7 +326,7 @@ async def handle_login_steps(client, message):
                 set_user_step(user_id, None)
                 return
             try:
-                await edit_message_safely(status_msg, "🔐 <i>Password check kar rahi hoon, cutie~</i>")
+                await edit_message_safely(status_msg, "🔐 <i>Password check kar rahi hoon, cutie~</i>", rows=LOGIN_BACK_ROWS)
                 await temp_client.check_password(text)
                 session_string = await temp_client.export_session_string()
                 encrypted_session = ecs(session_string)
@@ -294,7 +345,8 @@ async def handle_login_steps(client, message):
                 await edit_message_safely(
                     status_msg,
                     f"🙈 <b>Galat password, cutie:</b> <code>{html.escape(str(e))}</code>\n"
-                    f"Dhyan se sahi password bhejo na~"
+                    f"Dhyan se sahi password bhejo na~",
+                    rows=LOGIN_BACK_ROWS,
                 )
     except Exception as e:
         logger.error(f'Error in login flow: {str(e)}')
@@ -313,9 +365,31 @@ async def handle_login_steps(client, message):
         set_user_step(user_id, None)
 
 
-async def edit_message_safely(message, text):
-    """Helper function to edit message and handle errors."""
+async def edit_message_safely(message, text, *, rows=None):
+    """Helper function to edit either a Bot API message ref or Pyrogram Message."""
+    if not message:
+        return
     try:
+        if isinstance(message, dict):
+            await edit_styled_message(
+                message["chat_id"],
+                message["message_id"],
+                text,
+                rows=rows,
+                parse_mode="HTML",
+                pyro_message=message.get("pyro_msg"),
+            )
+            return
+        if rows is not None:
+            await edit_styled_message(
+                message.chat.id,
+                message.id,
+                text,
+                rows=rows,
+                parse_mode="HTML",
+                pyro_message=message,
+            )
+            return
         await message.edit(text, parse_mode=ParseMode.HTML)
     except MessageNotModified:
         pass

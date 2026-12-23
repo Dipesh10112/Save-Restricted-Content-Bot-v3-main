@@ -28,7 +28,10 @@ async def _contact_buttons(
     settings = await get_bot_settings()
     join_link = settings.get("join_link", "")
     admin_contact = settings.get("admin_contact", "")
-    rows = [[btn(primary_label, callback_data=primary_callback, style=primary_style)]]
+    rows = [[
+        btn(primary_label, callback_data=primary_callback, style=primary_style),
+        btn("🔙 Back", callback_data="start_home", style=STYLE_PRIMARY),
+    ]]
     link_row = []
     if is_valid_url(join_link):
         link_row.append(btn("📢 Join Channel", url=join_link, style=STYLE_PRIMARY))
@@ -178,8 +181,8 @@ async def _help_keyboard(page_number: int) -> list[list[dict]]:
         nav.append(btn("◀️ Previous", callback_data=f"help_prev_{page_number}", style=STYLE_PRIMARY))
     if page_number < len(help_pages) - 1:
         nav.append(btn("Next ▶️", callback_data=f"help_next_{page_number}", style=STYLE_SUCCESS))
-    if nav:
-        rows.append(nav)
+    nav.append(btn("🔙 Back", callback_data="start_home", style=STYLE_PRIMARY))
+    rows.append(nav)
     links = []
     if is_valid_url(join_link):
         links.append(btn("📢 Join Channel", url=join_link, style=STYLE_PRIMARY))

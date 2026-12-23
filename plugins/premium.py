@@ -27,12 +27,19 @@ from utils.func import (
     start_photos_collection,
     START_CAPTION,
 )
-from utils.shortener import build_generate_key_prompt, format_hours_label, is_valid_url
+from utils.shortener import (
+    build_generate_key_prompt,
+    build_home_rows,
+    build_home_screen,
+    format_hours_label,
+    is_valid_url,
+)
 from utils.ui import (
     STYLE_DANGER,
     STYLE_PRIMARY,
     STYLE_SUCCESS,
     btn,
+    edit_styled_message,
     send_styled_message,
     send_styled_photo,
     to_pyrogram_markup,
@@ -341,22 +348,7 @@ async def start_handler(client, message):
 
     uid = message.from_user.id
     settings = await get_bot_settings()
-    join_link = settings.get("join_link", "")
-    admin_contact = settings.get("admin_contact", "")
-
-    rows = [[
-        btn("🔑 Login", callback_data="start_login", style=STYLE_SUCCESS),
-        btn("❓ Help", callback_data="start_help", style=STYLE_PRIMARY),
-    ]]
-    link_row = []
-    if is_valid_url(join_link):
-        link_row.append(btn("📢 Join Channel", url=join_link, style=STYLE_PRIMARY))
-    if is_valid_url(admin_contact):
-        link_row.append(btn("💋 Contact Admin", url=admin_contact, style=STYLE_DANGER))
-    if link_row:
-        rows.append(link_row)
-    if uid in OWNER_ID:
-        rows.append([btn("⚙️ Admin Settings", callback_data="admin_cb:open", style=STYLE_PRIMARY)])
+    rows = build_home_rows(uid, settings)
 
     parts = (message.text or "").split(maxsplit=1)
     payload = parts[1].strip() if len(parts) == 2 else ""
@@ -447,6 +439,50 @@ async def start_handler(client, message):
         parse_mode="HTML",
         reply_to_message_id=message.id,
         pyro_message=message,
+    )
+
+
+@app.on_callback_query(filters.regex(r"^start_home$"))
+async def start_home_callback(client, callback_query):
+    if not callback_query.from_user or not callback_query.message:
+        return
+    uid = callback_query.from_user.id
+    uname = callback_query.from_user.first_name or "Cutie"
+    try:
+        from plugins.settings import active_conversations as _set_convs
+        _set_convs.pop(uid, None)
+    except Exception:
+        pass
+    try:
+        from plugins.shortener import _admin_input_state as _adm_state
+        _adm_state.pop(uid, None)
+    except Exception:
+        pass
+    try:
+        from plugins.login import _clear_login_state
+        await _clear_login_state(uid)
+    except Exception:
+        pass
+
+    await callback_query.answer("🏠 Back to Home~")
+    home_text, home_rows = await build_home_screen(uid, user_name=uname)
+    msg = callback_query.message
+    if getattr(msg, "media", None) or getattr(msg, "photo", None):
+        await send_styled_message(
+            msg.chat.id,
+            home_text,
+            rows=home_rows,
+            parse_mode="HTML",
+            pyro_client=client,
+        )
+        return
+    await edit_styled_message(
+        msg.chat.id,
+        msg.id,
+        home_text,
+        rows=home_rows,
+        parse_mode="HTML",
+        pyro_message=msg,
     )
 
 

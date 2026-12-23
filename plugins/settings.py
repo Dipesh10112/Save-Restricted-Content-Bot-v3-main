@@ -36,7 +36,7 @@ active_conversations = {}
 _SETTINGS_CALLBACKS = {
     b'setchat', b'setrename', b'setcaption', b'setreplacement',
     b'addsession', b'delete', b'setthumb', b'logout', b'reset', b'remthumb',
-    b'togglezip',
+    b'togglezip', b'settings_back', b'settings_close',
 }
 
 
@@ -81,6 +81,10 @@ async def _build_settings_view(user_id: int) -> tuple[str, list[list[dict]]]:
     report_url = settings.get("admin_contact") or settings.get("join_link") or ""
     if is_valid_url(report_url):
         rows.append([btn('💋 Report / Talk to Admin', url=report_url, style=STYLE_DANGER)])
+    rows.append([
+        btn('🔙 Back', callback_data='start_home', style=STYLE_PRIMARY),
+        btn('❌ Close', callback_data='settings_close', style=STYLE_DANGER),
+    ])
     return text, rows
 
 
@@ -113,6 +117,35 @@ async def callback_query_handler(event):
         return
 
     user_id = event.sender_id
+    if event.data == b'settings_close':
+        active_conversations.pop(user_id, None)
+        try:
+            await event.answer()
+        except Exception:
+            pass
+        try:
+            await event.delete()
+        except Exception:
+            pass
+        return
+
+    if event.data == b'settings_back':
+        active_conversations.pop(user_id, None)
+        try:
+            await event.answer("🎀 Back to Settings~")
+        except Exception:
+            pass
+        text, rows = await _build_settings_view(user_id)
+        await edit_styled_message(
+            event.chat_id,
+            event.message_id,
+            text,
+            rows=rows,
+            parse_mode="HTML",
+            telethon_event=event,
+        )
+        return
+
     if event.data == b'togglezip':
         new_zip = not bool(await get_user_data_key(user_id, 'zip_extract', False))
         await save_user_data(user_id, 'zip_extract', new_zip)
@@ -275,11 +308,16 @@ async def start_conversation(event, user_id, conv_type, prompt_message):
             parse_mode="html",
         )
 
-    msg = await event.respond(
-        f"{prompt_message}\n\n<i>(Cancel karne ke liye <code>/cancel</code> bhejo, cutie~)</i>",
-        parse_mode="html",
+    back_rows = [[btn('🔙 Back to Settings', callback_data='settings_back', style=STYLE_PRIMARY)]]
+    sent = await send_styled_message(
+        event.chat_id,
+        f"{prompt_message}\n\n<i>(Cancel karne ke liye <code>/cancel</code> ya niche Back dabao, cutie~)</i>",
+        rows=back_rows,
+        parse_mode="HTML",
+        telethon_client=gf,
     )
-    active_conversations[user_id] = {'type': conv_type, 'message_id': msg.id}
+    msg_id = sent.get("message_id") if isinstance(sent, dict) else getattr(sent, "id", None)
+    active_conversations[user_id] = {'type': conv_type, 'message_id': msg_id}
 
 
 @gf.on(events.NewMessage(pattern=r'^/cancel(?:@\w+)?$'))
