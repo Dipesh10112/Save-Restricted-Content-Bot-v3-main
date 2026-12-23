@@ -154,7 +154,7 @@ help_pages = [
         "<i>┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄</i>\n"
         "<i>Aur bhi bahut kuch hai mere paas sirf tumhare liye, jaan~ 😉</i>\n\n"
         "<blockquote>"
-        "11. <b>/dl</b> <code>&lt;link&gt;</code> — YT, Insta, FB wagera se videos download karo 🎬\n"
+        "11. <b>/dl</b> <code>&lt;link&gt;</code> — YT, Insta, FB videos quality choose karke download karo (1080p/720p/480p/MP3) 🎬\n"
         "12. <b>/adl</b> <code>&lt;link&gt;</code> — Seedha MP3 audio nikaal lo 🎵\n"
         "13. <b>/settings</b> — Chat ID/Topic, Rename Tag, Caption, Words, Thumbnail, ZIP Mode sajao 🎀\n"
         "14. <b>/status</b> — Apna login, custom bot &amp; VIP status dekho 💖\n"

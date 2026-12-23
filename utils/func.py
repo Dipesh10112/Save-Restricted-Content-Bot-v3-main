@@ -483,6 +483,8 @@ async def get_bot_settings(force_refresh: bool = False) -> dict:
         "join_link": str(d.get("join_link") or "").strip(),
         "admin_contact": str(d.get("admin_contact") or "").strip(),
         "tutorial_video": str(d.get("tutorial_video") or "").strip(),
+        "yt_cookies": str(d["yt_cookies"] if "yt_cookies" in d else (os.getenv("YT_COOKIES") or "")).strip(),
+        "insta_cookies": str(d["insta_cookies"] if "insta_cookies" in d else (os.getenv("INSTA_COOKIES") or "")).strip(),
         # Freemium (shortener-verified / free) controls
         "freemium_limit": max(0, _safe_int(d.get("freemium_limit"), 0)),
         "freemium_delay": max(0.0, min(300.0, _safe_float(d.get("freemium_delay"), 10.0))),
@@ -504,7 +506,7 @@ async def update_bot_settings(**fields) -> dict:
     """Persist live bot settings in MongoDB and refresh cache immediately."""
     global _bot_settings_cache
     updates = {}
-    for key in ("join_link", "admin_contact", "tutorial_video"):
+    for key in ("join_link", "admin_contact", "tutorial_video", "yt_cookies", "insta_cookies"):
         if key in fields and fields[key] is not None:
             updates[key] = str(fields[key]).strip()
     if "freemium_limit" in fields and fields["freemium_limit"] is not None:

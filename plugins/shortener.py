@@ -1,6 +1,7 @@
 # Owner Admin Settings & URL Shortener Panel Plugin
 
 import html
+import os
 from pyrogram import filters
 from pyrogram.enums import ChatType, ParseMode
 
@@ -74,6 +75,20 @@ _ADMIN_FIELD_PROMPTS = {
         "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
         "Owner aur <code>/add</code> se add kiye gaye Premium users ke liye max batch limit bhejein "
         "(e.g. <code>500</code>).\n\n"
+        "<i>Cancel karne ke liye /cancel bhejein.</i>"
+    ),
+    "yt_cookies": (
+        "🍪 <b>Set YouTube Cookies (Netscape Format)</b>\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        "Apna <code>cookies.txt</code> file bhejein ya Netscape cookies text paste karein.\n"
+        "Hatane ke liye <code>clear</code> bhejein.\n\n"
+        "<i>Cancel karne ke liye /cancel bhejein.</i>"
+    ),
+    "insta_cookies": (
+        "📸 <b>Set Instagram Cookies (Netscape Format)</b>\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        "Apna Instagram <code>cookies.txt</code> file bhejein ya Netscape cookies text paste karein.\n"
+        "Hatane ke liye <code>clear</code> bhejein.\n\n"
         "<i>Cancel karne ke liye /cancel bhejein.</i>"
     ),
 }
@@ -497,15 +512,45 @@ async def handle_shortener_callback(client, query):
         )
 
 
-@app.on_message(admin_input_active & filters.text & filters.private, group=-1)
+@app.on_message(admin_input_active & (filters.text | filters.document) & filters.private, group=-1)
 async def handle_admin_input(client, message):
     uid = message.from_user.id
     state = _admin_input_state.pop(uid, None)
     if not state:
         return
-    raw_txt = (message.text or "").strip()
+    raw_txt = (message.text or message.caption or "").strip()
     panel_msg = state.get("panel_msg")
     mode = state.get("mode")
+
+    if mode in ("yt_cookies", "insta_cookies") and getattr(message, "document", None):
+        doc_size = int(getattr(message.document, "file_size", 0) or 0)
+        if doc_size > 1024 * 1024:
+            try:
+                await message.delete()
+            except Exception:
+                pass
+            if panel_msg:
+                back_rows = [[btn("🔙 Back to Admin Settings", callback_data="admin_cb:panel", style=STYLE_PRIMARY)]]
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
+                    "❌ <b>File too large!</b> 1 MB se chhoti <code>cookies.txt</code> bhejein.",
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
+                )
+            return
+        tmp_cookie = await message.download()
+        try:
+            if tmp_cookie and os.path.exists(tmp_cookie):
+                with open(tmp_cookie, "r", encoding="utf-8", errors="ignore") as cf:
+                    raw_txt = cf.read().strip()
+        finally:
+            if tmp_cookie and os.path.exists(tmp_cookie):
+                try:
+                    os.remove(tmp_cookie)
+                except Exception:
+                    pass
 
     try:
         await message.delete()
@@ -608,6 +653,29 @@ async def handle_admin_input(client, message):
         await update_bot_settings(**{mode: val})
         if panel_msg:
             await _show_tier_panel(panel_msg, tier_ctx, notice=f"✅ <b>Batch Limit updated to <code>{val}</code>!</b>")
+        return
+
+    # --- Cookie Admin Settings ---
+    if mode in ("yt_cookies", "insta_cookies"):
+        if raw_txt.lower() in ("clear", "none", "off", "remove"):
+            await update_bot_settings(**{mode: ""})
+            if panel_msg:
+                await _show_admin_panel(panel_msg, notice=f"🗑 <b>{mode} cleared!</b>", edit=True)
+            return
+        if not raw_txt or ("\t" not in raw_txt and not os.path.isfile(raw_txt)):
+            if panel_msg:
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
+                    "❌ <b>Invalid Netscape cookies!</b> Browser extension se export ki hui <code>cookies.txt</code> paste/upload karein ya <code>clear</code> bhejein.",
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
+                )
+            return
+        await update_bot_settings(**{mode: raw_txt})
+        if panel_msg:
+            await _show_admin_panel(panel_msg, notice=f"✅ <b>{mode} saved!</b>", edit=True)
         return
 
     # --- URL-type Admin Settings ---

@@ -296,6 +296,8 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
     sh_on = bool(shortener_cfg.get("enabled"))
     sh_status = "🟢 ON" if sh_on else "🔴 OFF"
     sh_hrs = format_hours_label(shortener_cfg.get("expire_hours", 4.0))
+    yt_cookies_set = bool(settings.get("yt_cookies"))
+    insta_cookies_set = bool(settings.get("insta_cookies"))
 
     prefix = f"{notice}\n\n" if notice else ""
     text = (
@@ -307,7 +309,9 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
         f"📢 <b>Join Channel:</b> <code>{html.escape(join_link)}</code>\n"
         f"💬 <b>Admin Contact:</b> <code>{html.escape(admin_contact)}</code>\n"
         f"📺 <b>Tutorial Video:</b> <code>{html.escape(tutorial_video)}</code>\n"
-        f"🔗 <b>URL Shortener:</b> {sh_status} (<code>{sh_hrs}</code>)"
+        f"🔗 <b>URL Shortener:</b> {sh_status} (<code>{sh_hrs}</code>)\n"
+        f"🍪 <b>YT Cookies:</b> {'🟢 Set' if yt_cookies_set else '⚪ Not Set'}  •  "
+        f"📸 <b>Insta Cookies:</b> {'🟢 Set' if insta_cookies_set else '⚪ Not Set'}"
         f"</blockquote>\n\n"
         f"🆓 <b>Freemium:</b> Limit <code>{free_lim}</code> • Delay <code>{free_delay:g}s</code> • Fast: <code>{free_fast}</code>\n"
         f"💎 <b>Premium:</b> Limit <code>{prem_lim}</code> • Delay <code>{prem_delay:g}s</code> • Fast: <code>{prem_fast}</code>\n\n"
@@ -322,6 +326,10 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
         [
             btn("📺 Tutorial Video", callback_data="admin_cb:tutorial_video", style=STYLE_PRIMARY),
             btn("🔗 URL Shortener", callback_data="shortener_cb:panel", style=STYLE_SUCCESS if sh_on else STYLE_DANGER),
+        ],
+        [
+            btn("🍪 YT Cookies", callback_data="admin_cb:yt_cookies", style=STYLE_SUCCESS if yt_cookies_set else STYLE_PRIMARY),
+            btn("📸 Insta Cookies", callback_data="admin_cb:insta_cookies", style=STYLE_SUCCESS if insta_cookies_set else STYLE_PRIMARY),
         ],
         [
             btn("🆓 Freemium Controls", callback_data="tier_cb:freemium:panel", style=STYLE_PRIMARY),
