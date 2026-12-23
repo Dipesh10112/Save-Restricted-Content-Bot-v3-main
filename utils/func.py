@@ -44,25 +44,103 @@ START_FLIRT_QUOTES = (
     "Aankhon mein chamak aur haath mein link? Lagta hai aaj phir saath mein magic karna hai, jaan~ ✨💋",
 )
 
+DEFAULT_UI_CONFIG = {
+    "bot_name": "LEO EXTRACTOR 💋",
+    "home_greeting": "Hey {name}~",
+    "home_body": "",
+    "flirt_mode": True,
+    "flirt_quotes": list(START_FLIRT_QUOTES),
+    "home_photo_mode": "random",
+    "custom_banner_file_id": "",
+    "custom_banner_pyro_id": "",
+    "buttons": {
+        "login": {"text": "🔑 Login", "style": "success"},
+        "help": {"text": "❓ Help", "style": "primary"},
+        "settings": {"text": "🎀 User Settings", "style": "primary"},
+        "refer": {"text": "🎁 Refer & Earn", "style": "success"},
+        "channel": {"text": "📢 Join Channel", "style": "primary"},
+        "admin_contact": {"text": "💋 Contact Admin", "style": "danger"},
+    },
+}
+_ui_config_cache: dict | None = None
 
-def build_start_caption(user_name: str | None = None) -> str:
-    """Build Home (/start) caption wrapped in a Telegram quote box with a flirty quote."""
-    quote = random.choice(START_FLIRT_QUOTES)
-    clean_name = str(user_name or "").strip()
-    greet = f"Hey {html.escape(clean_name)}" if clean_name else "Hey Handsome"
-    return (
-        f"🌸 <b>LEO EXTRACTOR 💋</b>  •  <i>{greet}~</i>\n"
-        "<blockquote>"
-        f"❝ <i>{quote}</i> ❞\n\n"
-        "✨ <b>Main kya kar sakti hoon?</b>\n"
-        "• Restricted channels/groups ke posts save karna\n"
-        "• YT, Insta &amp; social videos/MP3 (quality choose karke) laana\n\n"
-        "🌹 <b>Shuru kaise karein, jaan?</b>\n"
-        "• Public post link bhejo ya <code>/dl &lt;link&gt;</code> try karo\n"
-        "• Private channels ke liye <code>/login</code> karke mere kareeb aao\n"
-        "• Customization ke liye <b>User Settings</b> ya <code>/help</code> dabao 😉"
-        "</blockquote>"
+
+def _merge_ui_config(doc: dict | None) -> dict:
+    d = doc or {}
+    raw_btns = d.get("buttons") if isinstance(d.get("buttons"), dict) else {}
+    merged_btns = {}
+    for k, default_spec in DEFAULT_UI_CONFIG["buttons"].items():
+        custom_spec = raw_btns.get(k) if isinstance(raw_btns.get(k), dict) else {}
+        txt = str(custom_spec.get("text") or default_spec["text"]).strip() or default_spec["text"]
+        st = custom_spec.get("style") if "style" in custom_spec else default_spec["style"]
+        if st not in ("primary", "success", "danger", None, ""):
+            st = default_spec["style"]
+        merged_btns[k] = {"text": txt[:48], "style": st or None}
+
+    raw_quotes = d.get("flirt_quotes")
+    if isinstance(raw_quotes, list):
+        quotes = [str(q).strip()[:240] for q in raw_quotes if str(q).strip()]
+    else:
+        quotes = list(START_FLIRT_QUOTES)
+
+    photo_mode = str(d.get("home_photo_mode") or "random").strip().lower()
+    if photo_mode not in ("random", "custom", "off"):
+        photo_mode = "random"
+
+    return {
+        "bot_name": str(d.get("bot_name") or DEFAULT_UI_CONFIG["bot_name"]).strip()[:64] or DEFAULT_UI_CONFIG["bot_name"],
+        "home_greeting": str(d.get("home_greeting") or DEFAULT_UI_CONFIG["home_greeting"]).strip()[:80] or DEFAULT_UI_CONFIG["home_greeting"],
+        "home_body": str(d.get("home_body") or "").strip()[:520],
+        "flirt_mode": bool(d["flirt_mode"]) if "flirt_mode" in d else True,
+        "flirt_quotes": quotes,
+        "home_photo_mode": photo_mode,
+        "custom_banner_file_id": str(d.get("custom_banner_file_id") or "").strip(),
+        "custom_banner_pyro_id": str(d.get("custom_banner_pyro_id") or "").strip(),
+        "buttons": merged_btns,
+    }
+
+
+def build_start_caption(user_name: str | None = None, ui_cfg: dict | None = None) -> str:
+    """Build Home (/start) caption wrapped in a Telegram quote box using live UI config."""
+    cfg = ui_cfg or _ui_config_cache or _merge_ui_config(None)
+    clean_name = str(user_name or "").strip() or "Handsome"
+    safe_name = html.escape(clean_name)
+    bot_name = html.escape(cfg.get("bot_name") or "LEO EXTRACTOR 💋")
+    greet_tpl = cfg.get("home_greeting") or "Hey {name}~"
+    greet_rendered = html.escape(greet_tpl).replace("{name}", safe_name)
+
+    flirt_on = bool(cfg.get("flirt_mode", True))
+    quotes = cfg.get("flirt_quotes") or []
+    quote_line = f"❝ <i>{html.escape(random.choice(quotes))}</i> ❞\n\n" if (flirt_on and quotes) else ""
+
+    custom_body = (cfg.get("home_body") or "").strip()
+    if custom_body:
+        body = html.escape(custom_body).replace("{name}", safe_name)
+    elif flirt_on:
+        body = (
+            "✨ <b>Main kya kar sakti hoon?</b>\n"
+            "• Restricted channels/groups ke posts save karna\n"
+            "• YT, Insta &amp; social videos/MP3 (quality choose karke) laana\n\n"
+            "🌹 <b>Shuru kaise karein, jaan?</b>\n"
+            "• Public post link bhejo ya <code>/dl &lt;link&gt;</code> try karo\n"
+            "• Private channels ke liye <code>/login</code> karke mere kareeb aao\n"
+            "• Customization ke liye <b>User Settings</b> ya <code>/help</code> dabao 😉"
+        )
+    else:
+        body = (
+            "✨ <b>Features:</b>\n"
+            "• Save restricted posts from public &amp; private channels/groups\n"
+            "• Download YT, Insta &amp; social videos/MP3 with quality selector\n\n"
+            "📌 <b>Quick Guide:</b>\n"
+            "• Send any Telegram post link or <code>/dl &lt;link&gt;</code>\n"
+            "• Use <code>/login</code> for private channels &amp; <b>User Settings</b> to customize"
+        )
+
+    caption = (
+        f"🌸 <b>{bot_name}</b>  •  <i>{greet_rendered}</i>\n"
+        f"<blockquote>{quote_line}{body}</blockquote>"
     )
+    return caption[:1000]
 
 
 START_CAPTION = build_start_caption()
@@ -506,6 +584,13 @@ async def get_bot_settings(force_refresh: bool = False) -> dict:
         "tutorial_video": str(d.get("tutorial_video") or "").strip(),
         "yt_cookies": str(d["yt_cookies"] if "yt_cookies" in d else (os.getenv("YT_COOKIES") or "")).strip(),
         "insta_cookies": str(d["insta_cookies"] if "insta_cookies" in d else (os.getenv("INSTA_COOKIES") or "")).strip(),
+        # Force-Sub, Referral & Log Group
+        "force_sub_enabled": _safe_bool(d.get("force_sub_enabled"), False),
+        "force_sub_channel": str(d["force_sub_channel"] if "force_sub_channel" in d else (os.getenv("FORCE_SUB") or "")).strip(),
+        "referral_enabled": _safe_bool(d.get("referral_enabled"), True),
+        "referral_target": max(1, min(100, _safe_int(d.get("referral_target"), 3))),
+        "referral_reward_hours": max(0.5, min(720.0, _safe_float(d.get("referral_reward_hours"), 24.0))),
+        "log_group": str(d["log_group"] if "log_group" in d else (os.getenv("LOG_GROUP") or "")).strip(),
         # Freemium (shortener-verified / free) controls
         "freemium_limit": max(0, _safe_int(d.get("freemium_limit"), 0)),
         "freemium_delay": max(0.0, min(300.0, _safe_float(d.get("freemium_delay"), 10.0))),
@@ -527,20 +612,30 @@ async def update_bot_settings(**fields) -> dict:
     """Persist live bot settings in MongoDB and refresh cache immediately."""
     global _bot_settings_cache
     updates = {}
-    for key in ("join_link", "admin_contact", "tutorial_video", "yt_cookies", "insta_cookies"):
+    for key in (
+        "join_link", "admin_contact", "tutorial_video",
+        "yt_cookies", "insta_cookies", "force_sub_channel", "log_group",
+    ):
         if key in fields and fields[key] is not None:
             updates[key] = str(fields[key]).strip()
     if "freemium_limit" in fields and fields["freemium_limit"] is not None:
         updates["freemium_limit"] = max(0, int(fields["freemium_limit"]))
     if "premium_limit" in fields and fields["premium_limit"] is not None:
         updates["premium_limit"] = max(1, int(fields["premium_limit"]))
+    if "referral_target" in fields and fields["referral_target"] is not None:
+        updates["referral_target"] = max(1, min(100, int(fields["referral_target"])))
+    if "referral_reward_hours" in fields and fields["referral_reward_hours"] is not None:
+        updates["referral_reward_hours"] = max(0.5, min(720.0, float(fields["referral_reward_hours"])))
     for key in ("freemium_delay", "premium_delay"):
         if key in fields and fields[key] is not None:
             updates[key] = max(0.0, min(300.0, float(fields[key])))
     for key in ("freemium_workers", "premium_workers"):
         if key in fields and fields[key] is not None:
-            updates[key] = max(1, min(16, int(fields[key])))
-    for key in ("freemium_fast", "premium_fast", "freemium_ytdl", "premium_ytdl"):
+            updates["freemium_workers"] = max(1, min(16, int(fields[key])))
+    for key in (
+        "freemium_fast", "premium_fast", "freemium_ytdl", "premium_ytdl",
+        "force_sub_enabled", "referral_enabled",
+    ):
         if key in fields and fields[key] is not None:
             updates[key] = bool(fields[key])
     if updates:
@@ -680,3 +775,215 @@ async def consume_verify_token(user_id: int, token: str, hours: float | None = N
     )
     invalidate_premium_cache(uid)
     return {"ok": True, "expires_at": new_exp, "hours": hours, "tier": "freemium"}
+
+
+# ─── LIVE UI CONFIG (UI EDITOR) ─────────────────────────────────────────────────
+async def get_ui_config(force_refresh: bool = False) -> dict:
+    global _ui_config_cache
+    if _ui_config_cache is not None and not force_refresh:
+        return _merge_ui_config(_ui_config_cache)
+    doc = None
+    try:
+        doc = await settings_collection.find_one({"_id": "ui_config"})
+    except Exception as e:
+        logger.error(f"Error reading UI config: {e}")
+    cfg = _merge_ui_config(doc)
+    _ui_config_cache = cfg
+    return _merge_ui_config(cfg)
+
+
+async def update_ui_config(**fields) -> dict:
+    global _ui_config_cache
+    current = await get_ui_config(force_refresh=True)
+    for k in (
+        "bot_name", "home_greeting", "home_body", "flirt_mode",
+        "flirt_quotes", "home_photo_mode", "custom_banner_file_id",
+        "custom_banner_pyro_id", "buttons",
+    ):
+        if k in fields and fields[k] is not None:
+            current[k] = fields[k]
+    merged = _merge_ui_config(current)
+    merged_doc = dict(merged)
+    merged_doc["updated_at"] = utc_now()
+    await settings_collection.update_one({"_id": "ui_config"}, {"$set": merged_doc}, upsert=True)
+    _ui_config_cache = None
+    return await get_ui_config(force_refresh=True)
+
+
+async def reset_ui_config() -> dict:
+    global _ui_config_cache
+    await settings_collection.delete_one({"_id": "ui_config"})
+    _ui_config_cache = None
+    return await get_ui_config(force_refresh=True)
+
+
+# ─── BAN, REFERRAL & LOG GROUP HELPERS ──────────────────────────────────────────
+_ban_cache: dict[int, tuple[bool, float]] = {}
+
+
+def invalidate_ban_cache(user_id: int | None = None):
+    if user_id is None:
+        _ban_cache.clear()
+    else:
+        _ban_cache.pop(int(user_id), None)
+
+
+async def is_user_banned(user_id: int) -> bool:
+    try:
+        uid = int(user_id)
+        if uid in OWNER_ID:
+            return False
+        now_mono = time.monotonic()
+        cached = _ban_cache.get(uid)
+        if cached is not None and cached[1] > now_mono:
+            return cached[0]
+        doc = await users_collection.find_one({"user_id": uid}, {"is_banned": 1})
+        banned = bool(doc and doc.get("is_banned"))
+        _ban_cache[uid] = (banned, now_mono + 30.0)
+        return banned
+    except Exception as e:
+        logger.error(f"Error checking ban status for {user_id}: {e}")
+        return False
+
+
+async def ban_user(user_id: int, reason: str = "") -> bool:
+    uid = int(user_id)
+    if uid in OWNER_ID:
+        return False
+    await users_collection.update_one(
+        {"user_id": uid},
+        {"$set": {"is_banned": True, "ban_reason": str(reason or "").strip(), "banned_at": utc_now()}},
+        upsert=True,
+    )
+    invalidate_ban_cache(uid)
+    return True
+
+
+async def unban_user(user_id: int) -> bool:
+    uid = int(user_id)
+    await users_collection.update_one(
+        {"user_id": uid},
+        {"$set": {"is_banned": False}, "$unset": {"ban_reason": "", "banned_at": ""}},
+    )
+    invalidate_ban_cache(uid)
+    return True
+
+
+async def grant_timed_access(user_id: int, hours: float, source: str = "referral") -> datetime:
+    uid = int(user_id)
+    now = utc_now()
+    hrs = max(0.05, float(hours))
+    existing = await premium_users_collection.find_one({"user_id": uid})
+    base_time = now
+    tier_via = "owner" if source == "owner" else "shortener"
+    if existing and existing.get("subscription_end"):
+        ex_end = existing["subscription_end"]
+        if ex_end.tzinfo is not None:
+            ex_end = ex_end.astimezone(timezone.utc).replace(tzinfo=None)
+        if ex_end > now:
+            base_time = ex_end
+        if existing.get("verified_via") != "shortener":
+            tier_via = existing.get("verified_via") or "owner"
+    new_exp = base_time + timedelta(hours=hrs)
+    await premium_users_collection.update_one(
+        {"user_id": uid},
+        {
+            "$set": {
+                "user_id": uid,
+                "subscription_start": now,
+                "subscription_end": new_exp,
+                "expireAt": new_exp,
+                "verified_via": tier_via,
+                "reward_source": source,
+            }
+        },
+        upsert=True,
+    )
+    invalidate_premium_cache(uid)
+    return new_exp
+
+
+async def register_user_visit(
+    user_id: int,
+    *,
+    first_name: str = "",
+    username: str = "",
+    referrer_id: int | None = None,
+) -> dict:
+    """Register user if new and optionally process a referral milestone reward."""
+    uid = int(user_id)
+    existing = await users_collection.find_one({"user_id": uid}, {"_id": 1, "referred_by": 1})
+    is_new = existing is None
+    now = utc_now()
+    set_fields = {
+        "user_id": uid,
+        "first_name": str(first_name or "")[:80],
+        "username": str(username or "")[:64],
+        "last_seen": now,
+    }
+    valid_ref = int(referrer_id) if (is_new and referrer_id and int(referrer_id) != uid) else None
+    if is_new:
+        set_fields["joined_at"] = now
+        if valid_ref:
+            set_fields["referred_by"] = valid_ref
+
+    await users_collection.update_one({"user_id": uid}, {"$set": set_fields}, upsert=True)
+    result = {
+        "is_new": is_new,
+        "referred_by": None,
+        "inviter_count": 0,
+        "reward_granted": False,
+        "reward_hours": 0.0,
+        "reward_expires": None,
+        "target": 3,
+    }
+    if valid_ref:
+        inv_doc = await users_collection.find_one_and_update(
+            {"user_id": valid_ref},
+            {"$inc": {"referral_count": 1}, "$setOnInsert": {"user_id": valid_ref, "joined_at": now}},
+            upsert=True,
+            return_document=True,
+        )
+        inv_count = int((inv_doc or {}).get("referral_count") or 1)
+        settings = await get_bot_settings()
+        target = int(settings.get("referral_target", 3))
+        reward_hours = float(settings.get("referral_reward_hours", 24.0))
+        result.update({
+            "referred_by": valid_ref,
+            "inviter_count": inv_count,
+            "target": target,
+            "reward_hours": reward_hours,
+        })
+        if settings.get("referral_enabled", True) and target > 0 and (inv_count % target == 0):
+            exp = await grant_timed_access(valid_ref, reward_hours, source="referral")
+            result["reward_granted"] = True
+            result["reward_expires"] = exp
+    return result
+
+
+async def get_referral_stats(user_id: int) -> dict:
+    uid = int(user_id)
+    doc = await users_collection.find_one({"user_id": uid}, {"referral_count": 1})
+    settings = await get_bot_settings()
+    return {
+        "count": int((doc or {}).get("referral_count") or 0),
+        "enabled": bool(settings.get("referral_enabled", True)),
+        "target": int(settings.get("referral_target", 3)),
+        "reward_hours": float(settings.get("referral_reward_hours", 24.0)),
+    }
+
+
+async def send_log_event(pyro_app, text_html: str):
+    """Send an HTML log notice to the configured LOG_GROUP silently."""
+    try:
+        settings = await get_bot_settings()
+        raw_log = str(settings.get("log_group") or "").strip()
+        if not raw_log:
+            return
+        target = int(raw_log) if re.match(r"^-?\d+$", raw_log) else raw_log
+        from pyrogram.enums import ParseMode
+        await pyro_app.send_message(
+            target, text_html, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+        )
+    except Exception as e:
+        logger.debug(f"Log group send skipped: {e}")

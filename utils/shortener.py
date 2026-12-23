@@ -9,10 +9,12 @@ import aiohttp
 
 from config import OWNER_ID
 from utils.func import (
+    DEFAULT_UI_CONFIG,
     build_start_caption,
     create_verify_token,
     get_bot_settings,
     get_shortener_config,
+    get_ui_config,
     has_bot_access,
 )
 from utils.ui import STYLE_DANGER, STYLE_PRIMARY, STYLE_SUCCESS, btn
@@ -108,20 +110,41 @@ async def shorten_url(destination_url: str, api_url: str = "", api_key: str = ""
     return ""
 
 
-def build_home_rows(user_id: int, settings: dict) -> list[list[dict]]:
-    """Build standard /start Home inline buttons."""
+def build_home_rows(user_id: int, settings: dict, ui_cfg: dict | None = None) -> list[list[dict]]:
+    """Build standard /start Home inline buttons using live UI config."""
+    btns_cfg = (ui_cfg or {}).get("buttons") or DEFAULT_UI_CONFIG["buttons"]
+    defaults = DEFAULT_UI_CONFIG["buttons"]
+
+    def _b_cfg(key: str) -> tuple[str, str | None]:
+        spec = btns_cfg.get(key) or defaults[key]
+        return str(spec.get("text") or defaults[key]["text"]), spec.get("style")
+
     join_link = settings.get("join_link", "")
     admin_contact = settings.get("admin_contact", "")
+
+    login_txt, login_st = _b_cfg("login")
+    help_txt, help_st = _b_cfg("help")
+    set_txt, set_st = _b_cfg("settings")
+    ref_txt, ref_st = _b_cfg("refer")
+    ch_txt, ch_st = _b_cfg("channel")
+    adm_txt, adm_st = _b_cfg("admin_contact")
+
+    row2 = [btn(set_txt, callback_data="start_settings", style=set_st)]
+    if settings.get("referral_enabled", True):
+        row2.append(btn(ref_txt, callback_data="start_refer", style=ref_st))
+
     rows = [
         [
-            btn("🔑 Login", callback_data="start_login", style=STYLE_SUCCESS),
-            btn("❓ Help", callback_data="start_help", style=STYLE_PRIMARY),
+            btn(login_txt, callback_data="start_login", style=login_st),
+            btn(help_txt, callback_data="start_help", style=help_st),
         ],
-        [
-            btn("🎀 User Settings", callback_data="start_settings", style=STYLE_PRIMARY),
-        ],
+        row2,
     ]
-    link_row = _build_link_row(join_link, admin_contact)
+    link_row = []
+    if is_valid_url(join_link):
+        link_row.append(btn(ch_txt, url=join_link, style=ch_st))
+    if is_valid_url(admin_contact):
+        link_row.append(btn(adm_txt, url=admin_contact, style=adm_st))
     if link_row:
         rows.append(link_row)
     if int(user_id) in OWNER_ID:
@@ -129,7 +152,11 @@ def build_home_rows(user_id: int, settings: dict) -> list[list[dict]]:
     return rows
 
 
-async def build_home_screen(user_id: int, user_name: str = "Cutie") -> tuple[str, list[list[dict]]]:
+async def build_home_screen(
+    user_id: int,
+    user_name: str = "Cutie",
+    ui_cfg: dict | None = None,
+) -> tuple[str, list[list[dict]]]:
     """Build the main /start Home screen (or shortener gate if unverified)."""
     uid = int(user_id)
     if not await has_bot_access(uid):
@@ -137,7 +164,8 @@ async def build_home_screen(user_id: int, user_name: str = "Cutie") -> tuple[str
         if cfg.get("enabled"):
             return await build_generate_key_prompt(uid, user_name=user_name)
     settings = await get_bot_settings()
-    return build_start_caption(user_name), build_home_rows(uid, settings)
+    active_ui = ui_cfg or await get_ui_config()
+    return build_start_caption(user_name, ui_cfg=active_ui), build_home_rows(uid, settings, ui_cfg=active_ui)
 
 
 def _build_link_row(join_link: str, admin_contact: str) -> list[dict]:
@@ -337,6 +365,12 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
     sh_hrs = format_hours_label(shortener_cfg.get("expire_hours", 4.0))
     yt_cookies_set = bool(settings.get("yt_cookies"))
     insta_cookies_set = bool(settings.get("insta_cookies"))
+    fsub_on = bool(settings.get("force_sub_enabled"))
+    fsub_ch = settings.get("force_sub_channel") or "Not Set"
+    ref_on = bool(settings.get("referral_enabled", True))
+    ref_tgt = int(settings.get("referral_target", 3))
+    ref_hrs = float(settings.get("referral_reward_hours", 24.0))
+    log_grp = settings.get("log_group") or "Not Set"
 
     prefix = f"{notice}\n\n" if notice else ""
     text = (
@@ -349,6 +383,9 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
         f"💬 <b>Admin Contact:</b> <code>{html.escape(admin_contact)}</code>\n"
         f"📺 <b>Tutorial Video:</b> <code>{html.escape(tutorial_video)}</code>\n"
         f"🔗 <b>URL Shortener:</b> {sh_status} (<code>{sh_hrs}</code>)\n"
+        f"🔒 <b>Force-Sub:</b> {'🟢 ON' if fsub_on else '🔴 OFF'} (<code>{html.escape(fsub_ch)}</code>)\n"
+        f"🎁 <b>Referral:</b> {'🟢 ON' if ref_on else '🔴 OFF'} (<code>{ref_tgt} invites → {format_hours_label(ref_hrs)}</code>)\n"
+        f"🪵 <b>Log Group:</b> <code>{html.escape(log_grp)}</code>\n"
         f"🍪 <b>YT Cookies:</b> {'🟢 Set' if yt_cookies_set else '⚪ Not Set'}  •  "
         f"📸 <b>Insta Cookies:</b> {'🟢 Set' if insta_cookies_set else '⚪ Not Set'}"
         f"</blockquote>\n\n"
@@ -359,6 +396,9 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
 
     rows = [
         [
+            btn("🎨 Live UI Editor", callback_data="ui_ed:panel", style=STYLE_SUCCESS),
+        ],
+        [
             btn("📢 Join Link", callback_data="admin_cb:join_link", style=STYLE_PRIMARY),
             btn("💬 Admin Contact", callback_data="admin_cb:admin_contact", style=STYLE_PRIMARY),
         ],
@@ -367,7 +407,14 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
             btn("🔗 URL Shortener", callback_data="shortener_cb:panel", style=STYLE_SUCCESS if sh_on else STYLE_DANGER),
         ],
         [
+            btn("🔒 Force-Sub", callback_data="admin_cb:fsub_panel", style=STYLE_SUCCESS if fsub_on else STYLE_PRIMARY),
+            btn("🎁 Referral", callback_data="admin_cb:ref_panel", style=STYLE_SUCCESS if ref_on else STYLE_PRIMARY),
+        ],
+        [
+            btn("🪵 Log Group", callback_data="admin_cb:log_group", style=STYLE_PRIMARY),
             btn("🍪 YT Cookies", callback_data="admin_cb:yt_cookies", style=STYLE_SUCCESS if yt_cookies_set else STYLE_PRIMARY),
+        ],
+        [
             btn("📸 Insta Cookies", callback_data="admin_cb:insta_cookies", style=STYLE_SUCCESS if insta_cookies_set else STYLE_PRIMARY),
         ],
         [
@@ -376,6 +423,70 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
         ],
         [
             btn("🔙 Back", callback_data="start_home", style=STYLE_PRIMARY),
+            btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER),
+        ],
+    ]
+    return text, rows
+
+
+def render_force_sub_panel(settings: dict, notice: str = "") -> tuple[str, list[list[dict]]]:
+    enabled = bool(settings.get("force_sub_enabled"))
+    channel = settings.get("force_sub_channel") or "Not Set"
+    join_link = settings.get("join_link") or "Not Set"
+    prefix = f"{notice}\n\n" if notice else ""
+    text = (
+        f"{prefix}"
+        f"🔒 <b>Force-Subscribe Settings</b>\n"
+        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        f"<blockquote>"
+        f"📡 <b>Status:</b> {'🟢 ON' if enabled else '🔴 OFF'}\n"
+        f"📢 <b>Channel ID / @user:</b> <code>{html.escape(channel)}</code>\n"
+        f"🔗 <b>Join Link:</b> <code>{html.escape(join_link)}</code>"
+        f"</blockquote>\n\n"
+        f"<i>Note: Bot ko target channel mein Admin banayein taaki membership check kaam kare.</i>"
+    )
+    rows = [
+        [
+            btn("🔴 Turn OFF" if enabled else "🟢 Turn ON", callback_data="admin_cb:fsub_toggle", style=STYLE_DANGER if enabled else STYLE_SUCCESS),
+            btn("📢 Set Channel ID", callback_data="admin_cb:fsub_channel", style=STYLE_PRIMARY),
+        ],
+        [
+            btn("🔗 Set Join Link", callback_data="admin_cb:join_link", style=STYLE_PRIMARY),
+        ],
+        [
+            btn("🔙 Back", callback_data="admin_cb:panel", style=STYLE_PRIMARY),
+            btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER),
+        ],
+    ]
+    return text, rows
+
+
+def render_referral_panel(settings: dict, notice: str = "") -> tuple[str, list[list[dict]]]:
+    enabled = bool(settings.get("referral_enabled", True))
+    target = int(settings.get("referral_target", 3))
+    hrs = float(settings.get("referral_reward_hours", 24.0))
+    prefix = f"{notice}\n\n" if notice else ""
+    text = (
+        f"{prefix}"
+        f"🎁 <b>Referral Reward Controls</b>\n"
+        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        f"<blockquote>"
+        f"📡 <b>Status:</b> {'🟢 ON' if enabled else '🔴 OFF'}\n"
+        f"👥 <b>Invites Needed:</b> <code>{target}</code>\n"
+        f"⏳ <b>Reward Access:</b> <code>{format_hours_label(hrs)}</code>"
+        f"</blockquote>\n\n"
+        f"<i>Har {target} naye users invite karne par user ko {format_hours_label(hrs)} free access milega.</i>"
+    )
+    rows = [
+        [
+            btn("🔴 Turn OFF" if enabled else "🟢 Turn ON", callback_data="admin_cb:ref_toggle", style=STYLE_DANGER if enabled else STYLE_SUCCESS),
+        ],
+        [
+            btn(f"👥 Target ({target})", callback_data="admin_cb:ref_target", style=STYLE_PRIMARY),
+            btn(f"⏳ Reward ({format_hours_label(hrs)})", callback_data="admin_cb:ref_hours", style=STYLE_PRIMARY),
+        ],
+        [
+            btn("🔙 Back", callback_data="admin_cb:panel", style=STYLE_PRIMARY),
             btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER),
         ],
     ]

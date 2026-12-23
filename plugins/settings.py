@@ -12,7 +12,8 @@ from pyrogram import filters
 from pyrogram.enums import ChatType
 from telethon import events
 from shared_client import app, client as gf
-from utils.func import get_bot_settings, get_user_data_key, save_user_data, users_collection
+from plugins.growth import check_ban_and_notify
+from utils.func import get_bot_settings, get_user_data_key, is_user_banned, save_user_data, users_collection
 from utils.encrypt import ecs
 from utils.shortener import is_valid_url
 from utils.ui import (
@@ -99,6 +100,8 @@ async def settings_command(event):
         )
         return
     user_id = event.sender_id
+    if not await check_ban_and_notify(user_id, chat_id=event.chat_id, telethon_event=event):
+        return
     await send_settings_message(event.chat_id, user_id)
 
 
@@ -122,6 +125,9 @@ async def settings_button_callback(pyro_client, callback_query):
         await callback_query.answer("🙈 Cutie, settings private chat mein kholo na~", show_alert=True)
         return
     uid = callback_query.from_user.id
+    if await is_user_banned(uid):
+        await callback_query.answer("🚫 Tumhara access ban kar diya gaya hai.", show_alert=True)
+        return
     await callback_query.answer("🎀 Opening your settings~")
     text, rows = await _build_settings_view(uid)
     if getattr(msg, "media", None) or getattr(msg, "photo", None):

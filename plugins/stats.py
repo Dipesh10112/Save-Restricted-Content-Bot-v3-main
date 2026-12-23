@@ -5,7 +5,7 @@
 import html
 import logging
 from telethon import events
-from shared_client import client as bot_client
+from shared_client import app, client as bot_client
 from utils.func import (
     get_bot_settings,
     get_premium_details,
@@ -14,6 +14,7 @@ from utils.func import (
     get_user_data,
     has_bot_access,
     invalidate_premium_cache,
+    send_log_event,
     users_collection,
     premium_users_collection,
     utc_now,
@@ -165,6 +166,12 @@ async def remove_premium_handler(event):
                 )
             except Exception as e:
                 logger.error(f'Could not notify user {target_user_id} about premium removal: {e}')
+            await send_log_event(
+                app,
+                f"➖ <b>VIP Access Removed</b>\n"
+                f"👤 <b>User:</b> {html.escape(target_name)} (<code>{target_user_id}</code>)\n"
+                f"👑 <b>By Owner:</b> <code>{event.sender_id}</code>",
+            )
         else:
             await event.respond(
                 f"❌ Failed to remove premium from user <code>{target_user_id}</code>.",

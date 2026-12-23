@@ -2,6 +2,7 @@
 
 import html
 import os
+import re
 from pyrogram import filters
 from pyrogram.enums import ChatType, ParseMode
 
@@ -21,6 +22,8 @@ from utils.shortener import (
     is_valid_url,
     parse_shortener_site_input,
     render_admin_settings_panel,
+    render_force_sub_panel,
+    render_referral_panel,
     render_shortener_admin_panel,
     render_tier_panel,
 )
@@ -88,6 +91,32 @@ _ADMIN_FIELD_PROMPTS = {
         "📸 <b>Set Instagram Cookies (Netscape Format)</b>\n"
         "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
         "Apna Instagram <code>cookies.txt</code> file bhejein ya Netscape cookies text paste karein.\n"
+        "Hatane ke liye <code>clear</code> bhejein.\n\n"
+        "<i>Cancel karne ke liye /cancel bhejein.</i>"
+    ),
+    "force_sub_channel": (
+        "🔒 <b>Set Force-Sub Channel ID / Username</b>\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        "Channel ID (e.g. <code>-1001234567890</code>) ya username (<code>@your_channel</code>) bhejein.\n"
+        "Clear karne ke liye <code>clear</code> bhejein.\n\n"
+        "<i>Cancel karne ke liye /cancel bhejein.</i>"
+    ),
+    "referral_target": (
+        "👥 <b>Set Referral Target Count</b>\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        "Kitne naye invites par user ko free VIP reward mile? Number bhejein (<code>1–100</code>, e.g. <code>3</code>).\n\n"
+        "<i>Cancel karne ke liye /cancel bhejein.</i>"
+    ),
+    "referral_reward_hours": (
+        "⏳ <b>Set Referral Reward Hours</b>\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        "Target poora hone par kitne ghante ka free access mile? (e.g. <code>12</code>, <code>24</code>, <code>48</code>).\n\n"
+        "<i>Cancel karne ke liye /cancel bhejein.</i>"
+    ),
+    "log_group": (
+        "🪵 <b>Set Owner Log Channel / Group</b>\n"
+        "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        "Log group ID (e.g. <code>-1001234567890</code>) bhejein jahan bot alerts bhejega.\n"
         "Hatane ke liye <code>clear</code> bhejein.\n\n"
         "<i>Cancel karne ke liye /cancel bhejein.</i>"
     ),
@@ -230,6 +259,77 @@ async def handle_admin_callback(client, query):
         _admin_input_state.pop(uid, None)
         await query.answer()
         await _show_admin_panel(query.message, edit=True)
+        return
+
+    if action == "fsub_panel":
+        _admin_input_state.pop(uid, None)
+        await query.answer()
+        text, rows = render_force_sub_panel(await get_bot_settings())
+        await edit_styled_message(
+            query.message.chat.id, query.message.id, text, rows=rows, parse_mode="HTML", pyro_message=query.message
+        )
+        return
+
+    if action == "fsub_toggle":
+        cur = await get_bot_settings()
+        target = not bool(cur.get("force_sub_enabled"))
+        if target and not cur.get("force_sub_channel"):
+            await query.answer("⚠️ Pehle Channel ID / @username set karein!", show_alert=True)
+            return
+        updated = await update_bot_settings(force_sub_enabled=target)
+        await query.answer(f"Force-Sub {'ON' if updated['force_sub_enabled'] else 'OFF'}")
+        text, rows = render_force_sub_panel(updated)
+        await edit_styled_message(
+            query.message.chat.id, query.message.id, text, rows=rows, parse_mode="HTML", pyro_message=query.message
+        )
+        return
+
+    if action == "fsub_channel":
+        await query.answer()
+        _admin_input_state[uid] = {"mode": "force_sub_channel", "panel_msg": query.message, "back_cb": "admin_cb:fsub_panel"}
+        fsub_back = [[btn("🔙 Back to Force-Sub", callback_data="admin_cb:fsub_panel", style=STYLE_PRIMARY)]]
+        await edit_styled_message(
+            query.message.chat.id,
+            query.message.id,
+            _ADMIN_FIELD_PROMPTS["force_sub_channel"],
+            rows=fsub_back,
+            parse_mode="HTML",
+            pyro_message=query.message,
+        )
+        return
+
+    if action == "ref_panel":
+        _admin_input_state.pop(uid, None)
+        await query.answer()
+        text, rows = render_referral_panel(await get_bot_settings())
+        await edit_styled_message(
+            query.message.chat.id, query.message.id, text, rows=rows, parse_mode="HTML", pyro_message=query.message
+        )
+        return
+
+    if action == "ref_toggle":
+        cur = await get_bot_settings()
+        updated = await update_bot_settings(referral_enabled=not bool(cur.get("referral_enabled", True)))
+        await query.answer(f"Referral {'ON' if updated['referral_enabled'] else 'OFF'}")
+        text, rows = render_referral_panel(updated)
+        await edit_styled_message(
+            query.message.chat.id, query.message.id, text, rows=rows, parse_mode="HTML", pyro_message=query.message
+        )
+        return
+
+    if action in ("ref_target", "ref_hours"):
+        mode_key = "referral_target" if action == "ref_target" else "referral_reward_hours"
+        await query.answer()
+        _admin_input_state[uid] = {"mode": mode_key, "panel_msg": query.message, "back_cb": "admin_cb:ref_panel"}
+        ref_back = [[btn("🔙 Back to Referral", callback_data="admin_cb:ref_panel", style=STYLE_PRIMARY)]]
+        await edit_styled_message(
+            query.message.chat.id,
+            query.message.id,
+            _ADMIN_FIELD_PROMPTS[mode_key],
+            rows=ref_back,
+            parse_mode="HTML",
+            pyro_message=query.message,
+        )
         return
 
     if action in _ADMIN_FIELD_PROMPTS:
@@ -565,6 +665,12 @@ async def handle_admin_input(client, message):
     elif tier_ctx in ("freemium", "premium"):
         back_cb = f"tier_cb:{tier_ctx}:panel"
         back_lbl = f"🔙 Back to {'Premium' if tier_ctx == 'premium' else 'Freemium'} Controls"
+    elif state.get("back_cb") == "admin_cb:fsub_panel":
+        back_cb = "admin_cb:fsub_panel"
+        back_lbl = "🔙 Back to Force-Sub"
+    elif state.get("back_cb") == "admin_cb:ref_panel":
+        back_cb = "admin_cb:ref_panel"
+        back_lbl = "🔙 Back to Referral"
     else:
         back_cb = "admin_cb:panel"
         back_lbl = "🔙 Back to Admin Settings"
@@ -580,6 +686,12 @@ async def handle_admin_input(client, message):
                 )
         elif tier_ctx in ("freemium", "premium") and panel_msg:
             await _show_tier_panel(panel_msg, tier_ctx)
+        elif back_cb == "admin_cb:fsub_panel" and panel_msg:
+            text, rows = render_force_sub_panel(await get_bot_settings())
+            await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
+        elif back_cb == "admin_cb:ref_panel" and panel_msg:
+            text, rows = render_referral_panel(await get_bot_settings())
+            await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
         elif panel_msg:
             await _show_admin_panel(panel_msg, edit=True)
         return
@@ -653,6 +765,83 @@ async def handle_admin_input(client, message):
         await update_bot_settings(**{mode: val})
         if panel_msg:
             await _show_tier_panel(panel_msg, tier_ctx, notice=f"✅ <b>Batch Limit updated to <code>{val}</code>!</b>")
+        return
+
+    # --- Force-Sub, Referral & Log Group Admin Settings ---
+    if mode in ("force_sub_channel", "log_group"):
+        if raw_txt.lower() in ("clear", "none", "off", "remove"):
+            extra = {"force_sub_enabled": False} if mode == "force_sub_channel" else {}
+            updated = await update_bot_settings(**{mode: ""}, **extra)
+            if panel_msg:
+                if mode == "force_sub_channel":
+                    text, rows = render_force_sub_panel(updated, notice="🗑 <b>Force-Sub channel cleared!</b>")
+                    await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
+                else:
+                    await _show_admin_panel(panel_msg, notice="🗑 <b>Log Group cleared!</b>", edit=True)
+            return
+        clean_ch = raw_txt.strip()
+        if clean_ch.startswith("https://t.me/") or clean_ch.startswith("t.me/"):
+            clean_ch = "@" + clean_ch.rstrip("/").split("/")[-1].lstrip("@")
+        if not re.match(r"^(?:-\d{6,}|@[A-Za-z0-9_]{4,})$", clean_ch):
+            if panel_msg:
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
+                    "❌ <b>Invalid Channel/Group!</b> <code>-1001234567890</code> ya <code>@channel_username</code> bhejein.",
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
+                )
+            return
+        updated = await update_bot_settings(**{mode: clean_ch})
+        if panel_msg:
+            if mode == "force_sub_channel":
+                text, rows = render_force_sub_panel(updated, notice=f"✅ <b>Channel saved: <code>{html.escape(clean_ch)}</code></b>")
+                await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
+            else:
+                await _show_admin_panel(panel_msg, notice=f"✅ <b>Log Group updated: <code>{html.escape(clean_ch)}</code></b>", edit=True)
+        return
+
+    if mode == "referral_target":
+        if not raw_txt.isdigit() or not (1 <= int(raw_txt) <= 100):
+            if panel_msg:
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
+                    "❌ <b>Invalid count!</b> <code>1</code> se <code>100</code> ke beech integer bhejein.",
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
+                )
+            return
+        updated = await update_bot_settings(referral_target=int(raw_txt))
+        if panel_msg:
+            text, rows = render_referral_panel(updated, notice=f"✅ <b>Target updated to <code>{updated['referral_target']}</code>!</b>")
+            await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
+        return
+
+    if mode == "referral_reward_hours":
+        try:
+            hrs = float(raw_txt)
+            if hrs < 0.5 or hrs > 720:
+                raise ValueError()
+        except ValueError:
+            if panel_msg:
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
+                    "❌ <b>Invalid hours!</b> <code>0.5</code> se <code>720</code> ke beech number bhejein.",
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
+                )
+            return
+        updated = await update_bot_settings(referral_reward_hours=hrs)
+        if panel_msg:
+            text, rows = render_referral_panel(
+                updated, notice=f"✅ <b>Reward updated to <code>{format_hours_label(updated['referral_reward_hours'])}</code>!</b>"
+            )
+            await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
         return
 
     # --- Cookie Admin Settings ---

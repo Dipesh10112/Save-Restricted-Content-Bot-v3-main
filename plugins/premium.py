@@ -16,6 +16,7 @@ from telethon import events
 
 from config import OWNER_ID
 from shared_client import client as bot_client, app
+from plugins.growth import check_ban_and_notify, check_force_sub_or_prompt
 from utils.func import (
     add_premium_user,
     build_start_caption,
@@ -23,9 +24,13 @@ from utils.func import (
     format_ist,
     get_bot_settings,
     get_shortener_config,
+    get_ui_config,
     has_bot_access,
     is_private_chat,
+    register_user_visit,
+    send_log_event,
     start_photos_collection,
+    update_ui_config,
 )
 from utils.shortener import (
     build_generate_key_prompt,
@@ -91,7 +96,8 @@ def _compress_to_jpeg(raw_bytes: bytes) -> tuple[bytes, str]:
 async def _load_photo_pool_from_db():
     global _photo_pool
     docs = await start_photos_collection.find(
-        {}, {"_id": 0, "slot": 1, "file_id": 1, "botapi_file_id": 1, "ext": 1}
+        {"slot": {"$gte": 0}},
+        {"_id": 0, "slot": 1, "file_id": 1, "botapi_file_id": 1, "ext": 1},
     ).sort("slot", 1).to_list(length=START_PHOTO_LIMIT)
     _photo_pool = [
         {
@@ -113,7 +119,7 @@ async def _seed_start_photos():
             return
 
         existing_docs = await start_photos_collection.find(
-            {}, {"_id": 0, "slot": 1, "source_url": 1}
+            {"slot": {"$gte": 0}}, {"_id": 0, "slot": 1, "source_url": 1}
         ).to_list(length=START_PHOTO_LIMIT)
         used_slots = {int(d["slot"]) for d in existing_docs}
         seen_urls = {d.get("source_url") for d in existing_docs if d.get("source_url")}
@@ -198,24 +204,30 @@ def _pick_random_photo() -> dict | None:
     return picked
 
 
-async def _send_start_photo(message, rows: list[list[dict]], caption: str | None = None):
+async def _send_random_start_photo(
+    chat_id: int,
+    caption: str,
+    rows: list[list[dict]],
+    *,
+    reply_to_message_id: int | None = None,
+    pyro_message=None,
+) -> bool:
     if not _photo_pool:
         await _load_photo_pool_from_db()
     picked = _pick_random_photo()
     if not picked:
         return False
 
-    cap = caption or build_start_caption()
     slot = picked["slot"]
     botapi_fid = picked.get("botapi_file_id") or ""
     if botapi_fid:
-        ok, new_fid = await send_styled_photo(
-            message.chat.id,
+        ok, _ = await send_styled_photo(
+            chat_id,
             photo_file_id=botapi_fid,
-            caption=cap,
+            caption=caption,
             rows=rows,
             parse_mode="HTML",
-            reply_to_message_id=message.id,
+            reply_to_message_id=reply_to_message_id,
         )
         if ok:
             return True
@@ -225,13 +237,13 @@ async def _send_start_photo(message, rows: list[list[dict]], caption: str | None
     if doc and doc.get("image_bytes"):
         ext = doc.get("ext") or "jpg"
         ok, new_fid = await send_styled_photo(
-            message.chat.id,
+            chat_id,
             photo_bytes=bytes(doc["image_bytes"]),
             filename=f"start_{slot}.{ext}",
-            caption=cap,
+            caption=caption,
             rows=rows,
             parse_mode="HTML",
-            reply_to_message_id=message.id,
+            reply_to_message_id=reply_to_message_id,
         )
         if ok:
             if new_fid:
@@ -246,9 +258,14 @@ async def _send_start_photo(message, rows: list[list[dict]], caption: str | None
     file_id = picked.get("file_id") or ""
     if file_id:
         try:
-            await message.reply_photo(
-                file_id, caption=cap, reply_markup=kb, parse_mode=ParseMode.HTML, quote=True
-            )
+            if pyro_message is not None:
+                await pyro_message.reply_photo(
+                    file_id, caption=caption, reply_markup=kb, parse_mode=ParseMode.HTML, quote=True
+                )
+            else:
+                await app.send_photo(
+                    chat_id, file_id, caption=caption, reply_markup=kb, parse_mode=ParseMode.HTML
+                )
             return True
         except Exception as e:
             print(f"Cached Pyrogram start photo failed (slot {slot}), re-uploading: {e}", flush=True)
@@ -258,9 +275,14 @@ async def _send_start_photo(message, rows: list[list[dict]], caption: str | None
 
     buf = io.BytesIO(bytes(doc["image_bytes"]))
     buf.name = f"start_{slot}.{doc.get('ext') or 'jpg'}"
-    sent = await message.reply_photo(
-        buf, caption=cap, reply_markup=kb, parse_mode=ParseMode.HTML, quote=True
-    )
+    if pyro_message is not None:
+        sent = await pyro_message.reply_photo(
+            buf, caption=caption, reply_markup=kb, parse_mode=ParseMode.HTML, quote=True
+        )
+    else:
+        sent = await app.send_photo(
+            chat_id, buf, caption=caption, reply_markup=kb, parse_mode=ParseMode.HTML
+        )
     if sent and getattr(sent, "photo", None):
         new_fid = sent.photo.file_id
         picked["file_id"] = new_fid
@@ -268,6 +290,94 @@ async def _send_start_photo(message, rows: list[list[dict]], caption: str | None
             {"slot": slot}, {"$set": {"file_id": new_fid}}
         )
     return True
+
+
+async def send_home_with_photo(
+    chat_id: int,
+    caption: str,
+    rows: list[list[dict]],
+    *,
+    ui_cfg: dict | None = None,
+    reply_to_message_id: int | None = None,
+    pyro_message=None,
+) -> bool:
+    cfg = ui_cfg if ui_cfg is not None else await get_ui_config()
+    photo_mode = str(cfg.get("home_photo_mode", "random") or "random").lower()
+    if photo_mode == "off":
+        return False
+
+    if photo_mode == "custom":
+        doc = await start_photos_collection.find_one(
+            {"slot": -1},
+            {"image_bytes": 1, "ext": 1, "botapi_file_id": 1, "file_id": 1},
+        )
+        botapi_fid = cfg.get("custom_banner_file_id") or (doc or {}).get("botapi_file_id") or ""
+        if botapi_fid:
+            ok, _ = await send_styled_photo(
+                chat_id,
+                photo_file_id=botapi_fid,
+                caption=caption,
+                rows=rows,
+                parse_mode="HTML",
+                reply_to_message_id=reply_to_message_id,
+            )
+            if ok:
+                return True
+
+        if doc and doc.get("image_bytes"):
+            ext = doc.get("ext") or "jpg"
+            ok, new_fid = await send_styled_photo(
+                chat_id,
+                photo_bytes=bytes(doc["image_bytes"]),
+                filename=f"banner.{ext}",
+                caption=caption,
+                rows=rows,
+                parse_mode="HTML",
+                reply_to_message_id=reply_to_message_id,
+            )
+            if ok:
+                if new_fid:
+                    await start_photos_collection.update_one(
+                        {"slot": -1}, {"$set": {"botapi_file_id": new_fid}}
+                    )
+                    await update_ui_config(custom_banner_file_id=new_fid)
+                return True
+
+        pyro_fid = cfg.get("custom_banner_pyro_id") or (doc or {}).get("file_id") or ""
+        if pyro_fid:
+            kb = to_pyrogram_markup(rows)
+            try:
+                if pyro_message is not None:
+                    await pyro_message.reply_photo(
+                        pyro_fid, caption=caption, reply_markup=kb, parse_mode=ParseMode.HTML, quote=True
+                    )
+                else:
+                    await app.send_photo(
+                        chat_id, pyro_fid, caption=caption, reply_markup=kb, parse_mode=ParseMode.HTML
+                    )
+                return True
+            except Exception:
+                pass
+
+    return await _send_random_start_photo(
+        chat_id,
+        caption,
+        rows,
+        reply_to_message_id=reply_to_message_id,
+        pyro_message=pyro_message,
+    )
+
+
+async def _send_start_photo(message, rows: list[list[dict]], caption: str | None = None, ui_cfg: dict | None = None):
+    cap = caption or build_start_caption(ui_cfg=ui_cfg)
+    return await send_home_with_photo(
+        message.chat.id,
+        cap,
+        rows,
+        ui_cfg=ui_cfg,
+        reply_to_message_id=message.id,
+        pyro_message=message,
+    )
 
 
 @bot_client.on(events.NewMessage(pattern=r'^/add(?:@\w+)?(?:\s|$)'))
@@ -334,6 +444,14 @@ async def add_premium_handler(event):
                     f"⚠️ Database mein add ho gaya, par user ko notify nahi ho paaya: <code>{html.escape(str(notify_err))}</code>",
                     parse_mode="html",
                 )
+            await send_log_event(
+                app,
+                f"💎 <b>VIP Access Granted</b>\n"
+                f"👤 <b>User:</b> <code>{target_user_id}</code>\n"
+                f"⏳ <b>Duration:</b> <code>{duration_value} {html.escape(duration_unit)}</code>\n"
+                f"🕒 <b>Expires:</b> <code>{formatted_expiry} IST</code>\n"
+                f"👑 <b>By Owner:</b> <code>{user_id}</code>",
+            )
         else:
             await event.respond(f"❌ Failed to add premium user: <code>{html.escape(str(result))}</code>", parse_mode="html")
     except ValueError:
@@ -348,14 +466,85 @@ async def start_handler(client, message):
         return
 
     uid = message.from_user.id
-    settings = await get_bot_settings()
-    rows = build_home_rows(uid, settings)
+    if not await check_ban_and_notify(uid, chat_id=message.chat.id, pyro_message=message):
+        return
 
+    uname = message.from_user.first_name or "Cutie"
+    username = getattr(message.from_user, "username", "") or ""
     parts = (message.text or "").split(maxsplit=1)
     payload = parts[1].strip() if len(parts) == 2 else ""
 
-    uname = message.from_user.first_name or "Cutie"
-    start_caption = build_start_caption(uname)
+    ref_id = None
+    if payload.startswith("ref_"):
+        raw_ref = payload[4:].strip()
+        if raw_ref.isdigit():
+            ref_id = int(raw_ref)
+
+    visit_info = await register_user_visit(
+        uid,
+        first_name=uname,
+        username=username,
+        referrer_id=ref_id,
+    )
+    if visit_info.get("is_new"):
+        u_handle = f"@{html.escape(username)}" if username else "None"
+        ref_line = (
+            f"\n🤝 <b>Referred By:</b> <code>{visit_info['referred_by']}</code>"
+            if visit_info.get("referred_by")
+            else ""
+        )
+        await send_log_event(
+            app,
+            f"🆕 <b>New User Started Bot</b>\n"
+            f"👤 <b>Name:</b> {html.escape(uname)}\n"
+            f"🆔 <b>ID:</b> <code>{uid}</code>  •  <b>User:</b> {u_handle}{ref_line}",
+        )
+
+    inviter_id = visit_info.get("referred_by")
+    if inviter_id and visit_info.get("reward_granted"):
+        hrs_lbl = format_hours_label(visit_info.get("reward_hours", 24))
+        exp_lbl = format_ist(visit_info.get("reward_expires"))
+        try:
+            await app.send_message(
+                int(inviter_id),
+                f"🎁 <b>Wah Jaan! Referral Milestone Poora Ho Gaya!</b> 💋\n"
+                f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                f"<blockquote>"
+                f"👥 <b>Total Referrals:</b> <code>{visit_info.get('inviter_count')}</code>\n"
+                f"💎 <b>Free VIP Unlocked:</b> <code>+{hrs_lbl}</code>\n"
+                f"⏳ <b>Valid Till:</b> <code>{exp_lbl} IST</code>"
+                f"</blockquote>\n\n"
+                f"<i>Apne doston ko laane ke liye shukriya, handsome~</i> 😘",
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            pass
+        await send_log_event(
+            app,
+            f"🎁 <b>Referral VIP Reward Granted</b>\n"
+            f"👤 <b>Inviter:</b> <code>{inviter_id}</code> (<code>{visit_info.get('inviter_count')}/{visit_info.get('target')}</code>)\n"
+            f"⏳ <b>Reward:</b> <code>+{hrs_lbl}</code> (until <code>{exp_lbl} IST</code>)",
+        )
+    elif inviter_id:
+        try:
+            await app.send_message(
+                int(inviter_id),
+                f"💘 <b>Cutie! Tumhare referral link se {html.escape(uname)} join hua~</b>\n"
+                f"📊 <b>Progress:</b> <code>{visit_info.get('inviter_count')}/{visit_info.get('target')}</code>",
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception:
+            pass
+
+    if not await check_force_sub_or_prompt(
+        client, uid, chat_id=message.chat.id, reply_to_message_id=message.id, pyro_message=message
+    ):
+        return
+
+    settings = await get_bot_settings()
+    ui_cfg = await get_ui_config()
+    rows = build_home_rows(uid, settings, ui_cfg=ui_cfg)
+    start_caption = build_start_caption(uname, ui_cfg=ui_cfg)
 
     has_access = await has_bot_access(uid)
     if payload.startswith("verify_"):
@@ -428,7 +617,7 @@ async def start_handler(client, message):
             return
 
     try:
-        sent = await _send_start_photo(message, rows, caption=start_caption)
+        sent = await _send_start_photo(message, rows, caption=start_caption, ui_cfg=ui_cfg)
         if sent:
             return
     except Exception as e:
@@ -449,6 +638,9 @@ async def start_home_callback(client, callback_query):
     if not callback_query.from_user or not callback_query.message:
         return
     uid = callback_query.from_user.id
+    if not await check_ban_and_notify(uid, chat_id=callback_query.message.chat.id):
+        await callback_query.answer("🚫 Tumhara access ban kar diya gaya hai.", show_alert=True)
+        return
     uname = callback_query.from_user.first_name or "Cutie"
     try:
         from plugins.settings import active_conversations as _set_convs
@@ -458,6 +650,11 @@ async def start_home_callback(client, callback_query):
     try:
         from plugins.shortener import _admin_input_state as _adm_state
         _adm_state.pop(uid, None)
+    except Exception:
+        pass
+    try:
+        from plugins.ui_editor import _ui_editor_state as _ui_state
+        _ui_state.pop(uid, None)
     except Exception:
         pass
     try:

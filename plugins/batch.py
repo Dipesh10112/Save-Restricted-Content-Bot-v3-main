@@ -2,16 +2,18 @@
 # Licensed under the GNU General Public License v3.0.
 # See LICENSE file in the repository root for full license text.
 
+import asyncio
+import html
+import json
 import os
 import re
 import shutil
 import tempfile
 import time
-import asyncio
-import json
 import zipfile
 from typing import Dict, Any, Optional
 from pyrogram import Client, filters, raw
+from pyrogram.enums import ParseMode
 from pyrogram.errors import FloodWait
 from config import API_ID, API_HASH
 from utils.fast_transfer import (
@@ -20,13 +22,26 @@ from utils.fast_transfer import (
     fast_download_media,
     fast_send_media,
 )
-from utils.func import get_bot_settings, get_user_data, screenshot, thumbnail, get_video_metadata
-from utils.func import get_shortener_config, get_user_access_tier, get_user_data_key, process_text_with_rules, E
+from utils.func import (
+    E,
+    get_bot_settings,
+    get_shortener_config,
+    get_ui_config,
+    get_user_access_tier,
+    get_user_data,
+    get_user_data_key,
+    get_video_metadata,
+    process_text_with_rules,
+    screenshot,
+    thumbnail,
+)
 from shared_client import app as X
+from plugins.growth import check_ban_and_notify, check_force_sub_or_prompt
 from plugins.settings import rename_file, active_conversations as settings_convs
 from plugins.shortener import require_verified_or_prompt
 from utils.custom_filters import login_in_progress
 from utils.encrypt import dcs
+from utils.ui import STYLE_DANGER, btn, edit_styled_message, send_styled_message
 
 
 Z, P, UB, UC, emp = {}, {}, {}, {}, {}
@@ -51,6 +66,7 @@ IGNORED_COMMANDS = [
     'encrypt', 'decrypt', 'keys', 'setbot', 'rembot', 'help',
     'plan', 'terms', 'settings', 'status', 'stats', 'add', 'rem',
     'dl', 'adl', 'myplan', 'genkeys', 'shortener', 'verifyconfig', 'admin', 'adminsettings',
+    'refer', 'ban', 'unban', 'broadcast',
 ]
 
 
@@ -817,6 +833,196 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
                 pass
 
 
+def _normalize_channel_ref(cid) -> str:
+    raw_cid = str(cid or '').strip().lower()
+    if raw_cid.lstrip('-').isdigit():
+        digits = raw_cid.lstrip('-')
+        if digits.startswith('100') and len(digits) > 10:
+            digits = digits[3:]
+        return digits
+    return raw_cid.lstrip('@')
+
+
+async def _edit_batch_card(
+    c,
+    chat_id: int,
+    msg_id: int | None,
+    html_text: str,
+    *,
+    rows=None,
+    clear_markup: bool = False,
+) -> None:
+    if not msg_id:
+        return
+    try:
+        await edit_styled_message(
+            chat_id,
+            msg_id,
+            html_text,
+            rows=rows,
+            parse_mode="HTML",
+        )
+    except Exception:
+        try:
+            await c.edit_message_text(chat_id, msg_id, html_text, parse_mode=ParseMode.HTML)
+        except Exception:
+            pass
+    if clear_markup:
+        try:
+            await c.edit_message_reply_markup(chat_id, msg_id, reply_markup=None)
+        except Exception:
+            pass
+
+
+async def _check_extract_access(c, uid: int, m) -> tuple[bool, str, dict]:
+    if not await check_ban_and_notify(uid, chat_id=m.chat.id, pyro_message=m):
+        return False, "none", {}
+    if not await check_force_sub_or_prompt(
+        c, uid, chat_id=m.chat.id, reply_to_message_id=m.id, pyro_message=m
+    ):
+        return False, "none", {}
+
+    tier = await get_user_access_tier(uid)
+    settings = await get_bot_settings()
+    freemium_limit = int(settings.get("freemium_limit", 0))
+
+    if tier == "none":
+        cfg = await get_shortener_config()
+        if cfg.get("enabled"):
+            await require_verified_or_prompt(c, m)
+            return False, tier, settings
+        if freemium_limit == 0:
+            await m.reply_text(
+                "💔 **Aww Cutie, abhi yeh free service band hai~**\n"
+                "Owner se VIP subscription leke mere paas aao na 😘"
+            )
+            return False, tier, settings
+    elif tier == "freemium" and freemium_limit == 0:
+        await m.reply_text(
+            "🥺 **Uff Jaan, Freemium batch limit abhi 0 hai~**\n"
+            "Admin se limit badhwao ya VIP leke mujhse poora maza lo 😉"
+        )
+        return False, tier, settings
+
+    return True, tier, settings
+
+
+async def run_single_link(c, m, uid: int, link_text: str, *, edit_target=None) -> None:
+    allowed, tier, settings = await _check_extract_access(c, uid, m)
+    if not allowed:
+        return
+
+    i, d, lt = E(link_text)
+    if not i or not d:
+        err_msg = '🙈 **Oops jaan!** Yeh link sahi format mein nahi lag raha~'
+        if edit_target is not None:
+            try:
+                await edit_target.edit_text(err_msg)
+                return
+            except Exception:
+                pass
+        await m.reply_text(err_msg)
+        return
+
+    is_prem = tier in ("owner", "premium")
+    tier_key = "premium" if is_prem else "freemium"
+    fast_mode = bool(settings.get(f"{tier_key}_fast", is_prem))
+    workers = int(settings.get(f"{tier_key}_workers", 8 if is_prem else 1))
+
+    if edit_target is not None:
+        pt = edit_target
+        try:
+            await pt.edit_text('💫 __Ek pal ruko cutie, chupke se nikaal rahi hoon…__ 💋')
+        except Exception:
+            pt = await m.reply_text('💫 __Ek pal ruko cutie, chupke se nikaal rahi hoon…__ 💋')
+    else:
+        pt = await m.reply_text('💫 __Ek pal ruko cutie, chupke se nikaal rahi hoon…__ 💋')
+
+    if is_user_active(uid):
+        await pt.edit('😉 Pehle se ek kaam chal raha hai, `/stop` karke ruko ya wait karo na~')
+        Z.pop(uid, None)
+        return
+
+    ubot = await get_ubot(uid, fast_mode=fast_mode, workers=workers)
+    if not ubot:
+        await pt.edit('🙈 Pehle `/setbot` se apna bot add karo, jaan~')
+        Z.pop(uid, None)
+        return
+
+    uc = await get_uclient(uid, fast_mode=fast_mode, workers=workers)
+    if not uc:
+        await pt.edit('🔑 **Mere kareeb aao pehle!** Private content ke liye `/login` karo na, baby~')
+        Z.pop(uid, None)
+        return
+
+    Z[uid] = {'step': 'process_single', 'cid': i, 'sid': d, 'lt': lt}
+    try:
+        msg = await get_msg(ubot, uc, i, d, lt, fast_mode=fast_mode)
+        if msg:
+            res = await process_msg(
+                ubot, uc, msg, m.chat.id, lt, uid, i, fast_mode=fast_mode, workers=workers
+            )
+            await pt.edit(f'✨ **1/1:** {res}')
+        else:
+            await pt.edit('🥺 **Aww jaan, yeh message toh mila hi nahi~**')
+    except Exception as e:
+        await pt.edit(f'🥺 **Error aa gaya, baby:** `{str(e)[:50]}`')
+    finally:
+        Z.pop(uid, None)
+
+
+async def start_batch_from_link(
+    c,
+    m,
+    uid: int,
+    cid,
+    sid,
+    lt: str,
+    *,
+    edit_target=None,
+) -> None:
+    allowed, _tier, _settings = await _check_extract_access(c, uid, m)
+    if not allowed:
+        return
+
+    if is_user_active(uid):
+        busy_txt = '😉 **Itni jaldi kya hai, jaan?** Tumhara ek kaam pehle se chal raha hai! Roko toh `/stop` dabao~'
+        if edit_target is not None:
+            try:
+                await edit_target.edit_text(busy_txt)
+                return
+            except Exception:
+                pass
+        await m.reply_text(busy_txt)
+        return
+
+    ubot = await get_ubot(uid)
+    if not ubot:
+        no_bot = '🙈 **Arre handsome!** Pehle `/setbot` se apna custom bot token toh add karo na~ 💋'
+        if edit_target is not None:
+            try:
+                await edit_target.edit_text(no_bot)
+                return
+            except Exception:
+                pass
+        await m.reply_text(no_bot)
+        return
+
+    Z[uid] = {'step': 'count', 'cid': cid, 'sid': sid, 'lt': lt}
+    prompt_txt = (
+        "💋 **Kitne messages chahiye tumhe, handsome?**\n"
+        "• Koi **number** bhejo (e.g. `25`), **YA**\n"
+        "• Seedha **End Post Link** paste kar do — main khud count nikaal lungi 😉"
+    )
+    if edit_target is not None:
+        try:
+            await edit_target.edit_text(prompt_txt)
+            return
+        except Exception:
+            pass
+    await m.reply_text(prompt_txt)
+
+
 @X.on_message(filters.command(['batch', 'single']) & filters.private)
 async def process_cmd(c, m):
     if not m.from_user:
@@ -824,26 +1030,8 @@ async def process_cmd(c, m):
     uid = m.from_user.id
     cmd = m.command[0]
 
-    tier = await get_user_access_tier(uid)
-    settings = await get_bot_settings()
-    freemium_limit = settings.get("freemium_limit", 0)
-
-    if tier == "none":
-        cfg = await get_shortener_config()
-        if cfg.get("enabled"):
-            await require_verified_or_prompt(c, m)
-            return
-        if freemium_limit == 0:
-            await m.reply_text(
-                "💔 **Aww Cutie, abhi yeh free service band hai~**\n"
-                "Owner se VIP subscription leke mere paas aao na 😘"
-            )
-            return
-    elif tier == "freemium" and freemium_limit == 0:
-        await m.reply_text(
-            "🥺 **Uff Jaan, Freemium batch limit abhi 0 hai~**\n"
-            "Admin se limit badhwao ya VIP leke mujhse poora maza lo 😉"
-        )
+    allowed, _tier, _settings = await _check_extract_access(c, uid, m)
+    if not allowed:
         return
 
     pro = await m.reply_text('💫 __Ek second cutie, tumhari details check kar rahi hoon~__')
@@ -862,6 +1050,37 @@ async def process_cmd(c, m):
         f"💋 **Chalo Shuru Karein, Cutie~**\n"
         f"{'Apni starting post ka link bhejo na, baby… ✨' if cmd == 'batch' else 'Kaunsa link nikaalna hai? Bhejo mujhe, jaan… ✨'}"
     )
+
+
+@X.on_callback_query(filters.regex(r"^batch_stop:(\d+)$"))
+async def batch_stop_callback(c, callback_query):
+    if not callback_query.from_user:
+        return
+    uid = callback_query.from_user.id
+    target_uid = int(callback_query.matches[0].group(1))
+    if uid != target_uid:
+        await callback_query.answer("🙈 Arre naughty, yeh kisi aur ka batch hai~", show_alert=True)
+        return
+
+    if is_user_active(uid):
+        if await request_batch_cancel(uid):
+            await callback_query.answer("🛑 Batch ruk raha hai, jaan~ 😘", show_alert=False)
+            if callback_query.message:
+                try:
+                    await callback_query.message.edit_reply_markup(reply_markup=None)
+                except Exception:
+                    pass
+        else:
+            await callback_query.answer("🥺 Cancel request nahi ho paayi, phir try karo~", show_alert=True)
+        return
+
+    Z.pop(uid, None)
+    await callback_query.answer("😉 Koi active batch chal hi nahi raha, cutie~", show_alert=False)
+    if callback_query.message:
+        try:
+            await callback_query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
 
 
 @X.on_message(filters.command(['cancel', 'stop']) & filters.private)
@@ -920,64 +1139,44 @@ async def text_handler(c, m):
             await m.reply_text('🙈 **Oops jaan!** Yeh link sahi format mein nahi lag raha~ Sahi Telegram link bhejo na!')
             Z.pop(uid, None)
             return
-        Z[uid].update({'step': 'count', 'cid': i, 'sid': d, 'lt': lt})
-        await m.reply_text('💋 **Kitne messages chahiye tumhe, handsome?** Number bhejo na~ 😉')
+        await start_batch_from_link(c, m, uid, i, d, lt)
 
     elif s == 'start_single':
-        i, d, lt = E(m.text)
-        if not i or not d:
-            await m.reply_text('🙈 **Oops jaan!** Yeh link sahi format mein nahi lag raha~')
-            Z.pop(uid, None)
-            return
-
-        Z[uid].update({'step': 'process_single', 'cid': i, 'sid': d, 'lt': lt})
-        pt = await m.reply_text('💫 __Ek pal ruko cutie, chupke se nikaal rahi hoon…__ 💋')
-
-        ubot = UB.get(uid)
-        if not ubot:
-            await pt.edit('🙈 Pehle `/setbot` se apna bot add karo, jaan~')
-            Z.pop(uid, None)
-            return
-
-        uc = await get_uclient(uid, fast_mode=fast_mode, workers=workers)
-        if not uc:
-            await pt.edit('🔑 **Mere kareeb aao pehle!** Private content ke liye `/login` karo na, baby~')
-            Z.pop(uid, None)
-            return
-
-        if is_user_active(uid):
-            await pt.edit('😉 Pehle se ek kaam chal raha hai, `/stop` karke ruko ya wait karo na~')
-            Z.pop(uid, None)
-            return
-
-        try:
-            msg = await get_msg(ubot, uc, i, d, lt, fast_mode=fast_mode)
-            if msg:
-                res = await process_msg(
-                    ubot, uc, msg, m.chat.id, lt, uid, i, fast_mode=fast_mode, workers=workers
-                )
-                await pt.edit(f'✨ **1/1:** {res}')
-            else:
-                await pt.edit('🥺 **Aww jaan, yeh message toh mila hi nahi~**')
-        except Exception as e:
-            await pt.edit(f'🥺 **Error aa gaya, baby:** `{str(e)[:50]}`')
-        finally:
-            Z.pop(uid, None)
+        await run_single_link(c, m, uid, m.text)
 
     elif s == 'count':
-        if not m.text.strip().isdigit():
-            await m.reply_text('🙈 **Arre cutie, koi valid number toh bhejo na~**')
-            return
-
-        count = int(m.text.strip())
-        if count <= 0:
-            await m.reply_text('😉 **0 se bada number bhejo na, jaan~**')
-            return
+        raw_input = (m.text or '').strip()
+        if raw_input.isdigit():
+            count = int(raw_input)
+            if count <= 0:
+                await m.reply_text('😉 **0 se bada number bhejo na, jaan~**')
+                return
+        else:
+            end_cid, end_sid, end_lt = E(raw_input)
+            if not end_cid or not end_sid:
+                await m.reply_text(
+                    '🙈 **Arre cutie, koi valid number ya End Post Link bhejo na~**\n'
+                    '*(Example: `25` ya `https://t.me/.../150`)*'
+                )
+                return
+            if end_lt != Z[uid]['lt'] or _normalize_channel_ref(end_cid) != _normalize_channel_ref(Z[uid]['cid']):
+                await m.reply_text(
+                    '🙈 **Oops jaan!** Start link aur End link ek hi channel ke hone chahiye na~ Phir se sahi End Post Link ya number bhejo!'
+                )
+                return
+            start_id_int = int(Z[uid]['sid'])
+            end_id_int = int(end_sid)
+            if end_id_int < start_id_int:
+                await m.reply_text(
+                    f'🙈 **Oye naughty!** End post (`{end_id_int}`) Start post (`{start_id_int}`) se chhota nahi ho sakta, jaan~'
+                )
+                return
+            count = end_id_int - start_id_int + 1
 
         maxlimit = int(settings.get(f"{tier_key}_limit", 500 if is_prem else 0))
         if count > maxlimit:
             tier_label = "Premium" if is_prem else "Freemium"
-            await m.reply_text(f'🙈 **Itni bechaini?** Tumhari {tier_label} limit sirf `{maxlimit}` hai, cutie~')
+            await m.reply_text(f'🙈 **Itni bechaini?** Count `{count}` hai par tumhari {tier_label} limit sirf `{maxlimit}` hai, cutie~')
             return
 
         Z[uid].update({'step': 'process', 'did': m.chat.id, 'num': count})
@@ -988,10 +1187,26 @@ async def text_handler(c, m):
         oversize_count = 0
         failed_count = 0
         cancelled = False
+        last_note = ''
         batch_delay = float(settings.get(f"{tier_key}_delay", 0.5 if is_prem else 10.0))
         mode_badge = f"⚡ Turbo ({workers}x)" if fast_mode else ("Premium 💎" if is_prem else "Freemium 🌸")
+        ui_cfg = await get_ui_config()
+        brand_name = html.escape(str(ui_cfg.get("bot_name") or "LEO EXTRACTOR"))
+        stop_rows = [[btn("🛑 Stop Batch", callback_data=f"batch_stop:{uid}", style=STYLE_DANGER)]]
 
-        def _format_breakdown() -> str:
+        def _format_breakdown_html() -> str:
+            parts = []
+            if empty_count:
+                parts.append(f"👻 <b>Empty/Deleted:</b> <code>{empty_count}</code>")
+            if unsupported_count:
+                parts.append(f"🧩 <b>Unsupported:</b> <code>{unsupported_count}</code>")
+            if oversize_count:
+                parts.append(f"📦 <b>&gt;2GB:</b> <code>{oversize_count}</code>")
+            if failed_count:
+                parts.append(f"⚠️ <b>Failed:</b> <code>{failed_count}</code>")
+            return ("  •  ".join(parts) + "\n") if parts else ""
+
+        def _format_breakdown_md() -> str:
             parts = []
             if empty_count:
                 parts.append(f"👻 **Empty/Deleted:** `{empty_count}`")
@@ -1003,21 +1218,40 @@ async def text_handler(c, m):
                 parts.append(f"⚠️ **Failed:** `{failed_count}`")
             return ("  •  ".join(parts) + "\n") if parts else ""
 
-        pt = await m.reply_text(
-            f'🌸 **LEO EXTRACTOR** • `{mode_badge}`\n'
-            f'┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n'
-            f'💋 __Chalo jaan, `{n}` messages ki pyaari si batch shuru kar rahi hoon…__'
+        pt_sent = await send_styled_message(
+            m.chat.id,
+            f"🌸 <b>{brand_name}</b> • <code>{html.escape(mode_badge)}</code>\n"
+            f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+            f"💋 <i>Chalo jaan, <code>{n}</code> messages ki pyaari si batch shuru kar rahi hoon…</i>",
+            rows=stop_rows,
+            parse_mode="HTML",
+            reply_to_message_id=m.id,
+            pyro_client=c,
         )
+        pt_id = pt_sent["message_id"] if isinstance(pt_sent, dict) else getattr(pt_sent, "id", None)
+
         uc = await get_uclient(uid, fast_mode=fast_mode, workers=workers)
         ubot = UB.get(uid)
 
         if not uc or not ubot:
-            await pt.edit('🔑 **Cutie, setup adhoora hai!** Pehle `/login` aur `/setbot` dono kar lo na~')
+            await _edit_batch_card(
+                c,
+                m.chat.id,
+                pt_id,
+                "🔑 <b>Cutie, setup adhoora hai!</b> Pehle <code>/login</code> aur <code>/setbot</code> dono kar lo na~",
+                clear_markup=True,
+            )
             Z.pop(uid, None)
             return
 
         if is_user_active(uid):
-            await pt.edit('😉 Ek task pehle se chal raha hai, jaan~')
+            await _edit_batch_card(
+                c,
+                m.chat.id,
+                pt_id,
+                "😉 <b>Ek task pehle se chal raha hai, jaan~</b>",
+                clear_markup=True,
+            )
             Z.pop(uid, None)
             return
 
@@ -1026,32 +1260,43 @@ async def text_handler(c, m):
             "current": 0,
             "success": 0,
             "cancel_requested": False,
-            "progress_message_id": pt.id,
+            "progress_message_id": pt_id,
         })
 
+        last_ui_edit = 0.0
         try:
             for j in range(n):
                 if should_cancel(uid):
                     cancelled = True
-                    await pt.edit(
-                        f'🛑 **Batch Rok Diya, Jaan~** (`{mode_badge}`)\n'
-                        f'┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n'
-                        f'📦 **Progress:** `{j}/{n}`  •  💖 **Saved:** `{success}`\n'
-                        f'{_format_breakdown()}'
+                    await _edit_batch_card(
+                        c,
+                        m.chat.id,
+                        pt_id,
+                        f"🛑 <b>Batch Rok Diya, Jaan~</b> (<code>{html.escape(mode_badge)}</code>)\n"
+                        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                        f"📦 <b>Progress:</b> <code>{j}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
+                        f"{_format_breakdown_html()}",
+                        clear_markup=True,
                     )
                     break
 
                 await update_batch_progress(uid, j + 1, success)
-                try:
-                    await pt.edit(
-                        f'🌸 **LEO EXTRACTOR** • `{mode_badge}`\n'
-                        f'┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n'
-                        f'📦 **Batch:** `{j + 1}/{n}`  •  💖 **Saved:** `{success}`\n'
-                        f'{_format_breakdown()}'
-                        f'> __Sirf tumhare liye mehnat kar rahi hoon, cutie~__ 😘'
+                now_mono = time.monotonic()
+                if j == 0 or (j + 1) == n or (now_mono - last_ui_edit) >= 2.0:
+                    last_ui_edit = now_mono
+                    note_line = f"{last_note}\n" if last_note else ""
+                    await _edit_batch_card(
+                        c,
+                        m.chat.id,
+                        pt_id,
+                        f"🌸 <b>{brand_name}</b> • <code>{html.escape(mode_badge)}</code>\n"
+                        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                        f"📦 <b>Batch:</b> <code>{j + 1}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
+                        f"{_format_breakdown_html()}"
+                        f"{note_line}"
+                        f"<blockquote>Sirf tumhare liye mehnat kar rahi hoon, cutie~ 😘</blockquote>",
+                        rows=stop_rows,
                     )
-                except Exception:
-                    pass
 
                 mid = int(start_id) + j
                 try:
@@ -1062,40 +1307,53 @@ async def text_handler(c, m):
                         )
                         if res == 'Cancelled':
                             cancelled = True
-                            await pt.edit(
-                                f'🛑 **Batch Rok Diya, Jaan~** (`{mode_badge}`)\n'
-                                f'┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n'
-                                f'📦 **Progress:** `{j + 1}/{n}`  •  💖 **Saved:** `{success}`\n'
-                                f'{_format_breakdown()}'
+                            await _edit_batch_card(
+                                c,
+                                m.chat.id,
+                                pt_id,
+                                f"🛑 <b>Batch Rok Diya, Jaan~</b> (<code>{html.escape(mode_badge)}</code>)\n"
+                                f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                                f"📦 <b>Progress:</b> <code>{j + 1}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
+                                f"{_format_breakdown_html()}",
+                                clear_markup=True,
                             )
                             break
                         if 'Done' in res or 'Copied' in res or 'Sent' in res or 'Extracted' in res:
                             success += 1
+                            last_note = ''
                         elif res == 'Unsupported message.':
                             unsupported_count += 1
                         elif res == 'Oversize':
                             oversize_count += 1
                         else:
                             failed_count += 1
+                            last_note = f"⚠️ <b>Note ({j + 1}/{n}):</b> <code>{html.escape(str(res)[:40])}</code>"
                     else:
                         empty_count += 1
                 except Exception as e:
                     failed_count += 1
-                    try:
-                        await pt.edit(f'🥺 `{j + 1}/{n}`: Error - `{str(e)[:30]}`')
-                    except Exception:
-                        pass
+                    last_note = f"🥺 <b>Error ({j + 1}/{n}):</b> <code>{html.escape(str(e)[:40])}</code>"
 
                 if j + 1 < n:
                     await asyncio.sleep(batch_delay)
 
             if not cancelled:
+                await _edit_batch_card(
+                    c,
+                    m.chat.id,
+                    pt_id,
+                    f"✅ <b>Batch Poori Ho Gayi!</b> • <code>{html.escape(mode_badge)}</code>\n"
+                    f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                    f"📦 <b>Processed:</b> <code>{n}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
+                    f"{_format_breakdown_html()}",
+                    clear_markup=True,
+                )
                 await m.reply_text(
                     f'💋 **Lo Jaan, Tumhara Saara Kaam Ho Gaya!** ✨\n'
                     f'┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n'
                     f'🎫 **Mode:** `{mode_badge}`\n'
                     f'💖 **Saved:** `{success}/{n}`\n'
-                    f'{_format_breakdown()}\n'
+                    f'{_format_breakdown_md()}\n'
                     f'__Kaisa laga mera jaadu? Aur chahiye toh bas bolo, handsome~__ 😘'
                 )
         finally:

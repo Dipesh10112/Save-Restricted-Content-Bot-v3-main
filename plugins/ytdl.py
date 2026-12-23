@@ -30,6 +30,7 @@ from pyrogram import filters, raw
 from telethon import events
 
 from shared_client import app, client
+from plugins.growth import check_ban_and_notify, check_force_sub_or_prompt
 from utils.fast_transfer import MIN_PARALLEL_SIZE, fast_send_media
 from utils.func import (
     get_bot_settings,
@@ -38,7 +39,11 @@ from utils.func import (
     get_video_metadata,
     screenshot,
 )
-from utils.shortener import build_home_screen, build_telethon_verification_prompt
+from utils.shortener import (
+    build_generate_key_prompt,
+    build_home_screen,
+    build_telethon_verification_prompt,
+)
 from utils.ui import (
     STYLE_DANGER,
     STYLE_PRIMARY,
@@ -597,38 +602,275 @@ async def process_video(
         shutil.rmtree(work_dir, ignore_errors=True)
 
 
-async def _check_ytdl_access(event) -> bool:
-    user_id = event.sender_id
+async def _check_ytdl_core_access(
+    user_id: int,
+    *,
+    chat_id: int,
+    reply_to_id: int | None = None,
+    user_name: str = "Cutie",
+    pyro_client=None,
+    pyro_message=None,
+    telethon_event=None,
+) -> bool:
+    if not await check_ban_and_notify(
+        user_id, chat_id=chat_id, pyro_message=pyro_message, telethon_event=telethon_event
+    ):
+        return False
+    if not await check_force_sub_or_prompt(
+        pyro_client or app,
+        user_id,
+        chat_id=chat_id,
+        reply_to_message_id=reply_to_id,
+        pyro_message=pyro_message,
+        telethon_event=telethon_event,
+    ):
+        return False
+
     tier = await get_user_access_tier(user_id)
     if tier == "owner":
         return True
     if tier == "none":
         cfg = await get_shortener_config()
         if cfg.get("enabled"):
-            sender = await event.get_sender()
-            uname = getattr(sender, "first_name", None) or "Cutie"
-            txt, rows = await build_telethon_verification_prompt(app, user_id, user_name=uname)
+            if pyro_message is not None:
+                txt, rows = await build_generate_key_prompt(user_id, user_name=user_name)
+            else:
+                txt, rows = await build_telethon_verification_prompt(app, user_id, user_name=user_name)
             await send_styled_message(
-                event.chat_id,
+                chat_id,
                 txt,
                 rows=rows,
                 parse_mode="HTML",
-                reply_to_message_id=event.id,
-                telethon_event=event,
+                reply_to_message_id=reply_to_id,
+                pyro_client=pyro_client or (app if pyro_message is not None else None),
+                pyro_message=pyro_message,
+                telethon_event=telethon_event,
             )
             return False
         settings = await get_bot_settings()
         if not settings.get("freemium_ytdl", True):
-            await event.reply("💔 **Aww jaan!** Freemium users ke liye `/dl` aur `/adl` abhi band hai~ VIP le lo na 😘")
+            denial = "💔 <b>Aww jaan!</b> Freemium users ke liye <code>/dl</code> aur <code>/adl</code> abhi band hai~ VIP le lo na 😘"
+            await send_styled_message(
+                chat_id,
+                denial,
+                parse_mode="HTML",
+                reply_to_message_id=reply_to_id,
+                pyro_client=pyro_client,
+                pyro_message=pyro_message,
+                telethon_event=telethon_event,
+            )
             return False
         return True
+
     settings = await get_bot_settings()
     key = "premium_ytdl" if tier == "premium" else "freemium_ytdl"
     if not settings.get(key, True):
         tier_lbl = "Premium" if tier == "premium" else "Freemium"
-        await event.reply(f"💔 **Aww cutie!** `{tier_lbl}` users ke liye `/dl` aur `/adl` abhi band hai~")
+        denial = f"💔 <b>Aww cutie!</b> <code>{tier_lbl}</code> users ke liye <code>/dl</code> aur <code>/adl</code> abhi band hai~"
+        await send_styled_message(
+            chat_id,
+            denial,
+            parse_mode="HTML",
+            reply_to_message_id=reply_to_id,
+            pyro_client=pyro_client,
+            pyro_message=pyro_message,
+            telethon_event=telethon_event,
+        )
         return False
     return True
+
+
+async def _check_ytdl_access(event) -> bool:
+    sender = await event.get_sender()
+    uname = getattr(sender, "first_name", None) or "Cutie"
+    return await _check_ytdl_core_access(
+        event.sender_id,
+        chat_id=event.chat_id,
+        reply_to_id=event.id,
+        user_name=uname,
+        telethon_event=event,
+    )
+
+
+async def check_ytdl_pyro_access(pyro_client, message) -> bool:
+    if not message or not message.from_user:
+        return False
+    uname = message.from_user.first_name or "Cutie"
+    return await _check_ytdl_core_access(
+        message.from_user.id,
+        chat_id=message.chat.id,
+        reply_to_id=message.id,
+        user_name=uname,
+        pyro_client=pyro_client,
+        pyro_message=message,
+    )
+
+
+async def _edit_probe_msg(msg, html_text: str, is_pyro: bool) -> None:
+    if msg is None:
+        return
+    try:
+        if is_pyro:
+            await msg.edit_text(html_text)
+        else:
+            await msg.edit(html_text)
+    except Exception:
+        pass
+
+
+async def probe_and_send_quality_picker(
+    sender_client,
+    chat_id: int,
+    user_id: int,
+    reply_to_id: int | None,
+    url: str,
+    *,
+    pyro_message=None,
+    telethon_event=None,
+) -> None:
+    if user_id in ongoing_downloads:
+        await send_styled_message(
+            chat_id,
+            "😉 <b>Itni bechaini, jaan?</b> Tumhara ek download pehle se chal raha hai~",
+            parse_mode="HTML",
+            reply_to_message_id=reply_to_id,
+            pyro_client=app if pyro_message is not None else None,
+            pyro_message=pyro_message,
+            telethon_event=telethon_event,
+        )
+        return
+
+    if not _is_valid_media_url(url):
+        await send_styled_message(
+            chat_id,
+            "🙈 <b>Cutie, yeh link sahi media URL nahi lag raha~</b>",
+            parse_mode="HTML",
+            reply_to_message_id=reply_to_id,
+            pyro_client=app if pyro_message is not None else None,
+            pyro_message=pyro_message,
+            telethon_event=telethon_event,
+        )
+        return
+
+    is_pyro = pyro_message is not None
+    is_youtube = _is_youtube_url(url)
+    probe_text = "🔍 __Video ki qualities check kar rahi hoon, cutie… ek second~__ 💋"
+    if is_pyro:
+        probe_msg = await pyro_message.reply_text(probe_text)
+    elif telethon_event is not None:
+        probe_msg = await telethon_event.reply(probe_text)
+    else:
+        probe_msg = await app.send_message(chat_id, probe_text, reply_to_message_id=reply_to_id)
+        is_pyro = True
+
+    work_dir = tempfile.mkdtemp(prefix=f"ytdl_probe_{user_id}_")
+    try:
+        settings = await get_bot_settings()
+        ydl_opts = _build_base_ydl_opts(url, settings, work_dir)
+        ydl_opts["outtmpl"] = os.path.join(work_dir, "probe.%(ext)s")
+        info_dict, _ = await asyncio.get_running_loop().run_in_executor(
+            thread_pool, lambda: _run_ytdl_extract(url, ydl_opts, download=False)
+        )
+        if not info_dict:
+            await _edit_probe_msg(probe_msg, "🥺 __Is link ki video details nahi mil paayi, baby~__", is_pyro)
+            return
+
+        title = str(info_dict.get("title") or "Video")
+        duration = int(info_dict.get("duration") or 0)
+        uploader = str(info_dict.get("uploader") or info_dict.get("channel") or "Social Media")
+        if is_youtube and duration > 3 * 3600:
+            await _edit_probe_msg(
+                probe_msg,
+                "🙈 **Uff jaan! Yeh video 3 ghante se lambi hai — itna wait nahi kar sakti baby~**",
+                is_pyro,
+            )
+            return
+
+        options = _extract_quality_options(info_dict)
+        _prune_pending_ytdl()
+        token = secrets.token_hex(6)
+        _pending_ytdl[token] = {
+            "user_id": user_id,
+            "chat_id": chat_id,
+            "url": url,
+            "title": title,
+            "duration": duration,
+            "is_youtube": is_youtube,
+            "created_at": time.monotonic(),
+        }
+
+        rows: list[list[dict]] = []
+        primary_row: list[dict] = []
+        if options and options[0][0] == "best":
+            primary_row.append(btn(options[0][1], callback_data=f"ytdl_cb:{token}:best", style=STYLE_SUCCESS))
+            rest = options[1:]
+        else:
+            rest = options
+
+        audio_opt = [o for o in rest if o[0] == "audio"]
+        res_opts = [o for o in rest if o[0] != "audio"]
+
+        if primary_row and audio_opt:
+            rows.append([primary_row[0], btn(audio_opt[0][1], callback_data=f"ytdl_cb:{token}:audio", style=STYLE_SUCCESS)])
+            audio_opt = []
+        elif primary_row:
+            rows.append(primary_row)
+
+        for idx in range(0, len(res_opts), 2):
+            pair = res_opts[idx : idx + 2]
+            rows.append([
+                btn(lbl, callback_data=f"ytdl_cb:{token}:{key}", style=STYLE_PRIMARY)
+                for key, lbl in pair
+            ])
+
+        if audio_opt:
+            rows.append([btn(audio_opt[0][1], callback_data=f"ytdl_cb:{token}:audio", style=STYLE_SUCCESS)])
+        rows.append([
+            btn("🔙 Back", callback_data=f"ytdl_cb:{token}:back", style=STYLE_PRIMARY),
+            btn("❌ Cancel", callback_data=f"ytdl_cb:{token}:cancel", style=STYLE_DANGER),
+        ])
+
+        card_text = (
+            f"🎬 <b>Quality Choose Karo, Cutie~</b> 💋\n"
+            f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+            f"<blockquote>"
+            f"📌 <b>Title:</b> {html.escape(title[:140])}\n"
+            f"👤 <b>Source:</b> <code>{html.escape(uploader[:60])}</code>\n"
+            f"⏱ <b>Duration:</b> <code>{_format_duration_label(duration)}</code>"
+            f"</blockquote>\n\n"
+            f"<i>Kaunsi quality mein bhejun tumhe, jaan? Niche button dabao 😉</i>"
+        )
+        try:
+            await probe_msg.delete()
+        except Exception:
+            pass
+        await send_styled_message(
+            chat_id,
+            card_text,
+            rows=rows,
+            parse_mode="HTML",
+            reply_to_message_id=reply_to_id,
+            pyro_client=app if pyro_message is not None else None,
+            pyro_message=pyro_message,
+            telethon_event=telethon_event,
+        )
+    except Exception as e:
+        logger.exception("Error probing video qualities")
+        try:
+            await probe_msg.delete()
+        except Exception:
+            pass
+        await send_styled_message(
+            chat_id,
+            _format_friendly_error(e),
+            parse_mode="HTML",
+            reply_to_message_id=reply_to_id,
+            pyro_client=app if pyro_message is not None else None,
+            pyro_message=pyro_message,
+            telethon_event=telethon_event,
+        )
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
 
 
 @client.on(events.NewMessage(pattern=r"^/adl(?:@\w+)?(?:\s|$)"))
@@ -695,107 +937,9 @@ async def dl_handler(event):
                 ongoing_downloads.pop(user_id, None)
             return
 
-    probe_msg = await event.reply("🔍 __Video ki qualities check kar rahi hoon, cutie… ek second~__ 💋")
-    work_dir = tempfile.mkdtemp(prefix=f"ytdl_probe_{user_id}_")
-    try:
-        settings = await get_bot_settings()
-        ydl_opts = _build_base_ydl_opts(url, settings, work_dir)
-        ydl_opts["outtmpl"] = os.path.join(work_dir, "probe.%(ext)s")
-        info_dict, _ = await asyncio.get_running_loop().run_in_executor(
-            thread_pool, lambda: _run_ytdl_extract(url, ydl_opts, download=False)
-        )
-        if not info_dict:
-            await probe_msg.edit("🥺 __Is link ki video details nahi mil paayi, baby~__")
-            return
-
-        title = str(info_dict.get("title") or "Video")
-        duration = int(info_dict.get("duration") or 0)
-        uploader = str(info_dict.get("uploader") or info_dict.get("channel") or "Social Media")
-        if is_youtube and duration > 3 * 3600:
-            await probe_msg.edit("🙈 **Uff jaan! Yeh video 3 ghante se lambi hai — itna wait nahi kar sakti baby~**")
-            return
-
-        options = _extract_quality_options(info_dict)
-        _prune_pending_ytdl()
-        token = secrets.token_hex(6)
-        _pending_ytdl[token] = {
-            "user_id": user_id,
-            "chat_id": event.chat_id,
-            "url": url,
-            "title": title,
-            "duration": duration,
-            "is_youtube": is_youtube,
-            "created_at": time.monotonic(),
-        }
-
-        rows: list[list[dict]] = []
-        primary_row: list[dict] = []
-        if options and options[0][0] == "best":
-            primary_row.append(btn(options[0][1], callback_data=f"ytdl_cb:{token}:best", style=STYLE_SUCCESS))
-            rest = options[1:]
-        else:
-            rest = options
-
-        audio_opt = [o for o in rest if o[0] == "audio"]
-        res_opts = [o for o in rest if o[0] != "audio"]
-
-        if primary_row and audio_opt:
-            rows.append([primary_row[0], btn(audio_opt[0][1], callback_data=f"ytdl_cb:{token}:audio", style=STYLE_SUCCESS)])
-            audio_opt = []
-        elif primary_row:
-            rows.append(primary_row)
-
-        for idx in range(0, len(res_opts), 2):
-            pair = res_opts[idx : idx + 2]
-            rows.append([
-                btn(lbl, callback_data=f"ytdl_cb:{token}:{key}", style=STYLE_PRIMARY)
-                for key, lbl in pair
-            ])
-
-        if audio_opt:
-            rows.append([btn(audio_opt[0][1], callback_data=f"ytdl_cb:{token}:audio", style=STYLE_SUCCESS)])
-        rows.append([
-            btn("🔙 Back", callback_data=f"ytdl_cb:{token}:back", style=STYLE_PRIMARY),
-            btn("❌ Cancel", callback_data=f"ytdl_cb:{token}:cancel", style=STYLE_DANGER),
-        ])
-
-        card_text = (
-            f"🎬 <b>Quality Choose Karo, Cutie~</b> 💋\n"
-            f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
-            f"<blockquote>"
-            f"📌 <b>Title:</b> {html.escape(title[:140])}\n"
-            f"👤 <b>Source:</b> <code>{html.escape(uploader[:60])}</code>\n"
-            f"⏱ <b>Duration:</b> <code>{_format_duration_label(duration)}</code>"
-            f"</blockquote>\n\n"
-            f"<i>Kaunsi quality mein bhejun tumhe, jaan? Niche button dabao 😉</i>"
-        )
-        try:
-            await probe_msg.delete()
-        except Exception:
-            pass
-        await send_styled_message(
-            event.chat_id,
-            card_text,
-            rows=rows,
-            parse_mode="HTML",
-            reply_to_message_id=event.id,
-            telethon_event=event,
-        )
-    except Exception as e:
-        logger.exception("Error probing video qualities")
-        try:
-            await probe_msg.delete()
-        except Exception:
-            pass
-        await send_styled_message(
-            event.chat_id,
-            _format_friendly_error(e),
-            parse_mode="HTML",
-            reply_to_message_id=event.id,
-            telethon_event=event,
-        )
-    finally:
-        shutil.rmtree(work_dir, ignore_errors=True)
+    await probe_and_send_quality_picker(
+        client, event.chat_id, user_id, event.id, url, telethon_event=event
+    )
 
 
 @app.on_callback_query(filters.regex(r"^ytdl_cb:"))

@@ -100,8 +100,12 @@ async def set_commands_cmd(_, message):
         BotCommand("set", "🛠️ Command menu set karo (Owner)"),
         BotCommand("settings", "🎀 Mere saath settings sajao"),
         BotCommand("plan", "💎 Mere VIP plans dekho"),
+        BotCommand("refer", "🎁 Doston ko bulao aur VIP paao"),
         BotCommand("terms", "📜 Meri chhoti si shartein"),
         BotCommand("help", "💌 Meri help guide kholo"),
+        BotCommand("ban", "🚫 User ban karo (Owner)"),
+        BotCommand("unban", "✅ User unban karo (Owner)"),
+        BotCommand("broadcast", "📣 Sabko message bhejo (Owner)"),
         BotCommand("cancel", "🚫 Ongoing kaam roko cutie"),
         BotCommand("stop", "🛑 Chal raha batch roko"),
     ])
@@ -162,10 +166,12 @@ help_pages = [
         "13. <b>/settings</b> — Chat ID/Topic, Rename Tag, Caption, Words, Thumbnail, ZIP Mode sajao 🎀\n"
         "14. <b>/status</b> — Apna login, custom bot &amp; VIP status dekho 💖\n"
         "15. <b>/plan</b> — Mere VIP &amp; Free plans check karo 💎\n"
-        "16. <b>/terms</b> — Meri chhoti si shartein padho 📜"
+        "16. <b>/refer</b> — Doston ko invite karke free VIP kamao 🎁\n"
+        "17. <b>/terms</b> — Meri chhoti si shartein padho 📜\n"
+        "💡 <i>Tip: Seedha Telegram link ya YT/Insta link bhej do — main khud samajh jaungi 😉</i>"
         "</blockquote>\n\n"
         "👑 <b>Boss Only Commands:</b>\n"
-        "<code>/add</code> • <code>/rem</code> • <code>/stats</code> • <code>/admin</code> • <code>/shortener</code> • <code>/genkeys</code> • <code>/set</code>\n\n"
+        "<code>/add</code> • <code>/rem</code> • <code>/stats</code> • <code>/admin</code> • <code>/ban</code> • <code>/unban</code> • <code>/broadcast</code> • <code>/shortener</code> • <code>/genkeys</code> • <code>/set</code>\n\n"
         "🌸 <i>Hamesha tumhari,</i> <b>LEO EXTRACTOR 💋</b>"
     ),
 ]
