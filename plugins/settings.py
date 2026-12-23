@@ -8,8 +8,10 @@ import random
 import re
 import shutil
 import string
+from pyrogram import filters
+from pyrogram.enums import ChatType
 from telethon import events
-from shared_client import client as gf
+from shared_client import app, client as gf
 from utils.func import get_bot_settings, get_user_data_key, save_user_data, users_collection
 from utils.encrypt import ecs
 from utils.shortener import is_valid_url
@@ -108,6 +110,38 @@ async def send_settings_message(chat_id, user_id):
         rows=rows,
         parse_mode="HTML",
         telethon_client=gf,
+    )
+
+
+@app.on_callback_query(filters.regex(r"^start_settings$"))
+async def settings_button_callback(pyro_client, callback_query):
+    if not callback_query.from_user or not callback_query.message:
+        return
+    msg = callback_query.message
+    if msg.chat.type != ChatType.PRIVATE:
+        await callback_query.answer("🙈 Cutie, settings private chat mein kholo na~", show_alert=True)
+        return
+    uid = callback_query.from_user.id
+    await callback_query.answer("🎀 Opening your settings~")
+    text, rows = await _build_settings_view(uid)
+    if getattr(msg, "media", None) or getattr(msg, "photo", None):
+        await send_styled_message(
+            msg.chat.id,
+            text,
+            rows=rows,
+            parse_mode="HTML",
+            reply_to_message_id=msg.id,
+            pyro_client=pyro_client,
+            telethon_client=gf,
+        )
+        return
+    await edit_styled_message(
+        msg.chat.id,
+        msg.id,
+        text,
+        rows=rows,
+        parse_mode="HTML",
+        pyro_message=msg,
     )
 
 

@@ -9,7 +9,7 @@ import aiohttp
 
 from config import OWNER_ID
 from utils.func import (
-    START_CAPTION,
+    build_start_caption,
     create_verify_token,
     get_bot_settings,
     get_shortener_config,
@@ -112,10 +112,15 @@ def build_home_rows(user_id: int, settings: dict) -> list[list[dict]]:
     """Build standard /start Home inline buttons."""
     join_link = settings.get("join_link", "")
     admin_contact = settings.get("admin_contact", "")
-    rows = [[
-        btn("🔑 Login", callback_data="start_login", style=STYLE_SUCCESS),
-        btn("❓ Help", callback_data="start_help", style=STYLE_PRIMARY),
-    ]]
+    rows = [
+        [
+            btn("🔑 Login", callback_data="start_login", style=STYLE_SUCCESS),
+            btn("❓ Help", callback_data="start_help", style=STYLE_PRIMARY),
+        ],
+        [
+            btn("🎀 User Settings", callback_data="start_settings", style=STYLE_PRIMARY),
+        ],
+    ]
     link_row = _build_link_row(join_link, admin_contact)
     if link_row:
         rows.append(link_row)
@@ -132,7 +137,7 @@ async def build_home_screen(user_id: int, user_name: str = "Cutie") -> tuple[str
         if cfg.get("enabled"):
             return await build_generate_key_prompt(uid, user_name=user_name)
     settings = await get_bot_settings()
-    return START_CAPTION, build_home_rows(uid, settings)
+    return build_start_caption(user_name), build_home_rows(uid, settings)
 
 
 def _build_link_row(join_link: str, admin_contact: str) -> list[dict]:

@@ -18,6 +18,7 @@ from config import OWNER_ID
 from shared_client import client as bot_client, app
 from utils.func import (
     add_premium_user,
+    build_start_caption,
     consume_verify_token,
     format_ist,
     get_bot_settings,
@@ -25,7 +26,6 @@ from utils.func import (
     has_bot_access,
     is_private_chat,
     start_photos_collection,
-    START_CAPTION,
 )
 from utils.shortener import (
     build_generate_key_prompt,
@@ -198,20 +198,21 @@ def _pick_random_photo() -> dict | None:
     return picked
 
 
-async def _send_start_photo(message, rows: list[list[dict]]):
+async def _send_start_photo(message, rows: list[list[dict]], caption: str | None = None):
     if not _photo_pool:
         await _load_photo_pool_from_db()
     picked = _pick_random_photo()
     if not picked:
         return False
 
+    cap = caption or build_start_caption()
     slot = picked["slot"]
     botapi_fid = picked.get("botapi_file_id") or ""
     if botapi_fid:
         ok, new_fid = await send_styled_photo(
             message.chat.id,
             photo_file_id=botapi_fid,
-            caption=START_CAPTION,
+            caption=cap,
             rows=rows,
             parse_mode="HTML",
             reply_to_message_id=message.id,
@@ -227,7 +228,7 @@ async def _send_start_photo(message, rows: list[list[dict]]):
             message.chat.id,
             photo_bytes=bytes(doc["image_bytes"]),
             filename=f"start_{slot}.{ext}",
-            caption=START_CAPTION,
+            caption=cap,
             rows=rows,
             parse_mode="HTML",
             reply_to_message_id=message.id,
@@ -246,7 +247,7 @@ async def _send_start_photo(message, rows: list[list[dict]]):
     if file_id:
         try:
             await message.reply_photo(
-                file_id, caption=START_CAPTION, reply_markup=kb, parse_mode=ParseMode.HTML
+                file_id, caption=cap, reply_markup=kb, parse_mode=ParseMode.HTML, quote=True
             )
             return True
         except Exception as e:
@@ -258,7 +259,7 @@ async def _send_start_photo(message, rows: list[list[dict]]):
     buf = io.BytesIO(bytes(doc["image_bytes"]))
     buf.name = f"start_{slot}.{doc.get('ext') or 'jpg'}"
     sent = await message.reply_photo(
-        buf, caption=START_CAPTION, reply_markup=kb, parse_mode=ParseMode.HTML
+        buf, caption=cap, reply_markup=kb, parse_mode=ParseMode.HTML, quote=True
     )
     if sent and getattr(sent, "photo", None):
         new_fid = sent.photo.file_id
@@ -353,6 +354,9 @@ async def start_handler(client, message):
     parts = (message.text or "").split(maxsplit=1)
     payload = parts[1].strip() if len(parts) == 2 else ""
 
+    uname = message.from_user.first_name or "Cutie"
+    start_caption = build_start_caption(uname)
+
     has_access = await has_bot_access(uid)
     if payload.startswith("verify_"):
         v_token = payload[len("verify_"):].strip()
@@ -376,7 +380,7 @@ async def start_handler(client, message):
                 f"⏳ <b>Mera Saath Milega:</b> <code>{hrs_lbl}</code>\n"
                 f"🕒 <b>Valid Till:</b> <code>{exp_lbl} IST</code>"
                 f"</blockquote>\n\n"
-                f"{START_CAPTION}"
+                f"{start_caption}"
             )
             await send_styled_message(
                 message.chat.id,
@@ -396,7 +400,6 @@ async def start_handler(client, message):
         }
         notice = reason_map.get(v_res.get("reason"), reason_map["invalid"])
         if not has_access:
-            uname = message.from_user.first_name or "Cutie"
             prompt_text, prompt_rows = await build_generate_key_prompt(
                 uid, user_name=uname, extra_notice=notice
             )
@@ -413,7 +416,6 @@ async def start_handler(client, message):
     if not has_access:
         cfg = await get_shortener_config()
         if cfg.get("enabled"):
-            uname = message.from_user.first_name or "Cutie"
             prompt_text, prompt_rows = await build_generate_key_prompt(uid, user_name=uname)
             await send_styled_message(
                 message.chat.id,
@@ -426,7 +428,7 @@ async def start_handler(client, message):
             return
 
     try:
-        sent = await _send_start_photo(message, rows)
+        sent = await _send_start_photo(message, rows, caption=start_caption)
         if sent:
             return
     except Exception as e:
@@ -434,7 +436,7 @@ async def start_handler(client, message):
 
     await send_styled_message(
         message.chat.id,
-        START_CAPTION,
+        start_caption,
         rows=rows,
         parse_mode="HTML",
         reply_to_message_id=message.id,

@@ -3,6 +3,8 @@
 # See LICENSE file in the repository root for full license text.
 
 import concurrent.futures
+import html
+import random
 import time
 import os
 import re
@@ -31,20 +33,39 @@ settings_collection = db["settings"]
 verify_tokens_collection = db["verify_tokens"]
 start_photos_collection = db["start_photos"]
 
-START_CAPTION = (
-    "🌸 <b>LEO EXTRACTOR 💋</b>\n"
-    "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
-    "<i>Hey Handsome~ aaj phir meri yaad aa gayi?</i> 😉\n\n"
-    "<blockquote>"
-    "✨ Main tumhari sweet si personal extractor hoon — "
-    "public/private channels ke restricted posts aur YT, Insta, FB ki videos &amp; audio "
-    "chupke se sirf tumhare liye laa sakti hoon~ 😘"
-    "</blockquote>\n\n"
-    "🌹 <b>Kaise shuru karein, jaan?</b>\n"
-    "• Public post link bhejo aur mera jaadu dekho ✨\n"
-    "• Private channels ke liye <code>/login</code> karke mere kareeb aao 🔑\n"
-    "• Kuch samajh na aaye toh <code>/help</code> dabao, main hoon na 💌"
+START_FLIRT_QUOTES = (
+    "Aaj phir meri yaad aa gayi, handsome? Main toh kab se tumhara hi wait kar rahi thi~ 😉💋",
+    "Itni pyaari smile ke saath aaye ho… ab jo link bhejoge, sab chupke se sirf tumhare liye laaungi~ 😘✨",
+    "Tumhare ek /start se hi mera mood romantic ho jaata hai, jaan~ Batao aaj kya nikaalna hai? 💕",
+    "Bheed mein sabko ignore karti hoon, par jab tum aate ho toh dil thoda zyada dhadakta hai~ 🌸💋",
+    "Coffee se zyada addictive tumhari chats hain, cutie… ab jaldi apna link bhejo na~ ☕😉",
+    "Chupke se aao mere DM mein, private channels ho ya YT/Insta — sab tumhare liye ready hai, baby~ 🌹✨",
+    "Suno handsome, sirf files hi nahi… thoda sa pyaar bhi save kar liya karo mere paas~ 😘💖",
+    "Aankhon mein chamak aur haath mein link? Lagta hai aaj phir saath mein magic karna hai, jaan~ ✨💋",
 )
+
+
+def build_start_caption(user_name: str | None = None) -> str:
+    """Build Home (/start) caption wrapped in a Telegram quote box with a flirty quote."""
+    quote = random.choice(START_FLIRT_QUOTES)
+    clean_name = str(user_name or "").strip()
+    greet = f"Hey {html.escape(clean_name)}" if clean_name else "Hey Handsome"
+    return (
+        f"🌸 <b>LEO EXTRACTOR 💋</b>  •  <i>{greet}~</i>\n"
+        "<blockquote>"
+        f"❝ <i>{quote}</i> ❞\n\n"
+        "✨ <b>Main kya kar sakti hoon?</b>\n"
+        "• Restricted channels/groups ke posts save karna\n"
+        "• YT, Insta &amp; social videos/MP3 (quality choose karke) laana\n\n"
+        "🌹 <b>Shuru kaise karein, jaan?</b>\n"
+        "• Public post link bhejo ya <code>/dl &lt;link&gt;</code> try karo\n"
+        "• Private channels ke liye <code>/login</code> karke mere kareeb aao\n"
+        "• Customization ke liye <b>User Settings</b> ya <code>/help</code> dabao 😉"
+        "</blockquote>"
+    )
+
+
+START_CAPTION = build_start_caption()
 
 
 def utc_now() -> datetime:
