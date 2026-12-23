@@ -15,6 +15,7 @@ from utils.func import save_user_session, get_user_data, remove_user_session, sa
 from utils.encrypt import ecs, dcs
 from plugins.batch import UB, UC, IGNORED_COMMANDS
 from utils.custom_filters import login_in_progress, set_user_step, get_user_step
+from utils.fast_transfer import close_client_media_sessions
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -37,6 +38,10 @@ async def _stop_cached_uclient(user_id):
     client_obj = UC.pop(user_id, None)
     if client_obj is not None:
         try:
+            await close_client_media_sessions(client_obj)
+        except Exception:
+            pass
+        try:
             await client_obj.stop()
         except Exception as e:
             logger.warning(f'Error stopping cached user client for {user_id}: {e}')
@@ -51,6 +56,10 @@ async def _stop_cached_uclient(user_id):
 async def _stop_cached_ubot(user_id):
     bot_obj = UB.pop(user_id, None)
     if bot_obj is not None:
+        try:
+            await close_client_media_sessions(bot_obj)
+        except Exception:
+            pass
         try:
             await bot_obj.stop()
         except Exception as e:

@@ -17,79 +17,203 @@ from pyrogram.session import Auth, Session
 PART_SIZE = 512 * 1024  # 512 KB — valid for both GetFile and SaveBigFilePart
 MIN_PARALLEL_SIZE = 2 * 1024 * 1024  # Use parallel workers for files >= 2 MB
 BIG_FILE_THRESHOLD = 10 * 1024 * 1024  # Telegram requires SaveBigFilePart > 10 MB
+_MAX_POOL_PER_KEY = 16
+
+# Pooled media sessions keyed by (id(client), dc_id) to reuse TCP/auth across batch files
+_MEDIA_POOL: dict[tuple[int, int], list[Session]] = {}
+_POOL_LOCK: asyncio.Lock | None = None
+_DC_AUTH_LOCKS: dict[tuple[int, int], asyncio.Lock] = {}
 
 
-def _get_media_object(message):
-    for attr in ("video", "document", "audio", "voice", "video_note", "photo"):
-        obj = getattr(message, attr, None)
-        if obj is not None:
-            return attr, obj
-    return None, None
+def _get_pool_lock() -> asyncio.Lock:
+    global _POOL_LOCK
+    if _POOL_LOCK is None:
+        _POOL_LOCK = asyncio.Lock()
+    return _POOL_LOCK
 
 
-def _build_input_location(decoded: FileId):
-    if decoded.file_type in (FileType.PHOTO, FileType.THUMBNAIL, FileType.CHAT_PHOTO):
-        return raw.types.InputPhotoFileLocation(
-            id=decoded.media_id,
-            access_hash=decoded.access_hash,
-            file_reference=decoded.file_reference,
-            thumb_size=decoded.thumbnail_size or "",
-        )
-    return raw.types.InputDocumentFileLocation(
-        id=decoded.media_id,
-        access_hash=decoded.access_hash,
-        file_reference=decoded.file_reference,
-        thumb_size="",
+def _get_dc_auth_lock(client, dc_id: int) -> asyncio.Lock:
+    key = (id(client), int(dc_id))
+    lock = _DC_AUTH_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _DC_AUTH_LOCKS[key] = lock
+    return lock
+
+
+def _is_session_alive(session: Session) -> bool:
+    return bool(
+        session is not None
+        and getattr(session, "connection", None) is not None
+        and getattr(session, "is_started", None) is not None
+        and session.is_started.is_set()
     )
 
 
-async def _open_media_sessions(client, dc_id: int, count: int) -> list[Session]:
-    """Open `count` parallel is_media=True MTProto sessions connected to dc_id."""
+async def _ensure_dc_auth_key(client, dc_id: int) -> tuple[bytes, bool, bool]:
+    """Return (auth_key, test_mode, needs_import) for dc_id."""
     current_dc = await client.storage.dc_id()
     test_mode = await client.storage.test_mode()
-    sessions: list[Session] = []
+    if dc_id == current_dc:
+        return await client.storage.auth_key(), test_mode, False
 
+    dc_keys = getattr(client, "_fast_dc_keys", None)
+    if dc_keys is None:
+        dc_keys = {}
+        setattr(client, "_fast_dc_keys", dc_keys)
+    imported = getattr(client, "_fast_dc_imported", None)
+    if imported is None:
+        imported = set()
+        setattr(client, "_fast_dc_imported", imported)
+
+    auth_key = dc_keys.get(dc_id)
+    if auth_key is None:
+        auth_key = await Auth(client, dc_id, test_mode).create()
+        dc_keys[dc_id] = auth_key
+        imported.discard(dc_id)
+
+    needs_import = dc_id not in imported
+    return auth_key, test_mode, needs_import
+
+
+async def _start_media_session(client, dc_id: int, auth_key: bytes, test_mode: bool, *, import_auth: bool = False) -> Session:
+    s = Session(client, dc_id, auth_key, test_mode, is_media=True)
+    await s.start()
     try:
-        if dc_id == current_dc:
-            auth_key = await client.storage.auth_key()
-            for _ in range(count):
-                s = Session(client, dc_id, auth_key, test_mode, is_media=True)
-                await s.start()
-                sessions.append(s)
-        else:
-            dc_keys = getattr(client, "_fast_dc_keys", None)
-            if dc_keys is None:
-                dc_keys = {}
-                setattr(client, "_fast_dc_keys", dc_keys)
-            auth_key = dc_keys.get(dc_id)
-            if auth_key is None:
-                auth_key = await Auth(client, dc_id, test_mode).create()
-                dc_keys[dc_id] = auth_key
-
+        if import_auth:
             exported = await client.invoke(raw.functions.auth.ExportAuthorization(dc_id=dc_id))
-            first = Session(client, dc_id, auth_key, test_mode, is_media=True)
-            await first.start()
-            sessions.append(first)
-            await first.invoke(
+            await s.invoke(
                 raw.functions.auth.ImportAuthorization(id=exported.id, bytes=exported.bytes)
             )
-
-            for _ in range(count - 1):
-                s = Session(client, dc_id, auth_key, test_mode, is_media=True)
-                await s.start()
-                sessions.append(s)
-        return sessions
+            imported = getattr(client, "_fast_dc_imported", None)
+            if imported is not None:
+                imported.add(dc_id)
+        return s
     except Exception:
-        await _close_sessions(sessions)
-        raise
-
-
-async def _close_sessions(sessions: list[Session]):
-    for s in sessions:
         try:
             await s.stop()
         except Exception:
             pass
+        raise
+
+
+async def _create_single_media_session(client, dc_id: int) -> Session:
+    async with _get_dc_auth_lock(client, dc_id):
+        auth_key, test_mode, needs_import = await _ensure_dc_auth_key(client, dc_id)
+        try:
+            return await _start_media_session(client, dc_id, auth_key, test_mode, import_auth=needs_import)
+        except Exception:
+            # Clear cached DC key in case remote auth expired and retry once cleanly
+            dc_keys = getattr(client, "_fast_dc_keys", None)
+            if dc_keys is not None:
+                dc_keys.pop(dc_id, None)
+            imported = getattr(client, "_fast_dc_imported", None)
+            if imported is not None:
+                imported.discard(dc_id)
+            auth_key, test_mode, needs_import = await _ensure_dc_auth_key(client, dc_id)
+            return await _start_media_session(client, dc_id, auth_key, test_mode, import_auth=needs_import)
+
+
+async def _acquire_media_sessions(client, dc_id: int, count: int) -> list[Session]:
+    """Acquire `count` media sessions from pool or create new ones concurrently."""
+    key = (id(client), int(dc_id))
+    reused: list[Session] = []
+    dead: list[Session] = []
+
+    async with _get_pool_lock():
+        bucket = _MEDIA_POOL.get(key) or []
+        while bucket and len(reused) < count:
+            s = bucket.pop()
+            if _is_session_alive(s):
+                reused.append(s)
+            else:
+                dead.append(s)
+        if not bucket:
+            _MEDIA_POOL.pop(key, None)
+
+    if dead:
+        await _close_sessions(dead)
+
+    needed = count - len(reused)
+    if needed <= 0:
+        return reused
+
+    created: list[Session] = []
+    try:
+        async with _get_dc_auth_lock(client, dc_id):
+            auth_key, test_mode, needs_import = await _ensure_dc_auth_key(client, dc_id)
+            if needs_import:
+                first = await _start_media_session(client, dc_id, auth_key, test_mode, import_auth=True)
+                created.append(first)
+                needed -= 1
+            if needed > 0:
+                extra = await asyncio.gather(
+                    *(_start_media_session(client, dc_id, auth_key, test_mode, import_auth=False) for _ in range(needed))
+                )
+                created.extend(extra)
+        return reused + created
+    except Exception:
+        await _close_sessions(reused + created)
+        raise
+
+
+async def _release_media_sessions(client, dc_id: int, sessions: list[Session], *, healthy: bool = True):
+    """Return healthy sessions to pool or close them cleanly."""
+    if not sessions:
+        return
+    if not healthy or not getattr(client, "is_connected", False):
+        await _close_sessions(sessions)
+        return
+
+    key = (id(client), int(dc_id))
+    overflow: list[Session] = []
+    async with _get_pool_lock():
+        bucket = _MEDIA_POOL.setdefault(key, [])
+        for s in sessions:
+            if _is_session_alive(s) and len(bucket) < _MAX_POOL_PER_KEY:
+                bucket.append(s)
+            else:
+                overflow.append(s)
+
+    if overflow:
+        await _close_sessions(overflow)
+
+
+async def close_client_media_sessions(client):
+    """Stop and clear all pooled media sessions belonging to `client`."""
+    if client is None:
+        return
+    cid = id(client)
+    to_close: list[Session] = []
+    async with _get_pool_lock():
+        keys = [k for k in _MEDIA_POOL if k[0] == cid]
+        for k in keys:
+            to_close.extend(_MEDIA_POOL.pop(k, []))
+    for k in [k for k in _DC_AUTH_LOCKS if k[0] == cid]:
+        _DC_AUTH_LOCKS.pop(k, None)
+    if to_close:
+        await _close_sessions(to_close)
+
+
+async def close_all_fast_sessions():
+    """Stop and clear all pooled media sessions across all clients."""
+    to_close: list[Session] = []
+    async with _get_pool_lock():
+        for sessions in _MEDIA_POOL.values():
+            to_close.extend(sessions)
+        _MEDIA_POOL.clear()
+    _DC_AUTH_LOCKS.clear()
+    if to_close:
+        await _close_sessions(to_close)
+
+
+async def _close_sessions(sessions: list[Session]):
+    for s in sessions:
+        if getattr(s, "connection", None) is not None and getattr(s, "is_started", None) is not None and s.is_started.is_set():
+            try:
+                await s.stop()
+            except Exception:
+                pass
 
 
 async def _safe_call_progress(progress: Callable | None, current: int, total: int, progress_args: tuple):
@@ -111,7 +235,7 @@ async def fast_download_media(
     progress_args: tuple = (),
     workers: int = 8,
 ) -> str | None:
-    """Download media in parallel using `workers` MTProto media sessions; falls back cleanly."""
+    """Download media in parallel using pooled MTProto media sessions; falls back cleanly."""
     media_type, media = _get_media_object(message)
     if not media or not getattr(media, "file_id", None):
         return await client.download_media(message, file_name=file_name, progress=progress, progress_args=progress_args)
@@ -123,14 +247,17 @@ async def fast_download_media(
     abs_path = os.path.abspath(file_name)
     os.makedirs(os.path.dirname(abs_path) or ".", exist_ok=True)
     sessions: list[Session] = []
+    dc_id: int | None = None
+    transfer_ok = False
 
     try:
         decoded = FileId.decode(media.file_id)
+        dc_id = decoded.dc_id
         location = _build_input_location(decoded)
         total_parts = math.ceil(file_size / PART_SIZE)
         worker_count = max(1, min(workers, total_parts))
 
-        sessions = await _open_media_sessions(client, decoded.dc_id, worker_count)
+        sessions = await _acquire_media_sessions(client, dc_id, worker_count)
 
         # Pre-allocate file on disk so workers can write directly at their offset
         with open(abs_path, "wb") as f:
@@ -144,8 +271,9 @@ async def fast_download_media(
         progress_lock = asyncio.Lock()
         fh = open(abs_path, "r+b")
 
-        async def _worker(session: Session):
+        async def _worker(idx: int):
             nonlocal done_bytes
+            session = sessions[idx]
             while True:
                 try:
                     part_idx = queue.get_nowait()
@@ -174,7 +302,10 @@ async def fast_download_media(
                         retries += 1
                         if retries > 3:
                             raise
-                        await asyncio.sleep(0.5)
+                        await _close_sessions([session])
+                        session = await _create_single_media_session(client, dc_id)
+                        sessions[idx] = session
+                        await asyncio.sleep(0.25)
 
                 if not chunk:
                     raise IOError(f"Empty chunk returned at offset {offset}")
@@ -186,12 +317,13 @@ async def fast_download_media(
                 await _safe_call_progress(progress, cur, file_size, progress_args)
 
         try:
-            await asyncio.gather(*(_worker(s) for s in sessions))
+            await asyncio.gather(*(_worker(idx) for idx in range(len(sessions))))
         finally:
             fh.close()
 
         if os.path.getsize(abs_path) != file_size:
             raise IOError("Downloaded file size mismatch")
+        transfer_ok = True
         return abs_path
     except Exception as e:
         print(f"Parallel download fallback to standard Pyrogram: {e}", flush=True)
@@ -204,7 +336,10 @@ async def fast_download_media(
             message, file_name=file_name, progress=progress, progress_args=progress_args
         )
     finally:
-        await _close_sessions(sessions)
+        if dc_id is not None:
+            await _release_media_sessions(client, dc_id, sessions, healthy=transfer_ok)
+        else:
+            await _close_sessions(sessions)
 
 
 def _compute_md5(file_path: str) -> str:
@@ -225,7 +360,7 @@ async def fast_upload_file(
     progress_args: tuple = (),
     workers: int = 8,
 ):
-    """Upload file in parallel using `workers` MTProto media sessions. Returns InputFile/InputFileBig."""
+    """Upload file in parallel using pooled MTProto media sessions. Returns InputFile/InputFileBig."""
     file_size = os.path.getsize(file_path)
     total_parts = math.ceil(file_size / PART_SIZE)
     is_big = file_size > BIG_FILE_THRESHOLD
@@ -234,7 +369,8 @@ async def fast_upload_file(
     dc_id = await client.storage.dc_id()
     worker_count = max(1, min(workers, total_parts))
 
-    sessions = await _open_media_sessions(client, dc_id, worker_count)
+    sessions = await _acquire_media_sessions(client, dc_id, worker_count)
+    transfer_ok = False
     try:
         queue: asyncio.Queue[int] = asyncio.Queue()
         for part_idx in range(total_parts):
@@ -245,8 +381,9 @@ async def fast_upload_file(
         file_lock = asyncio.Lock()
         fh = open(file_path, "rb")
 
-        async def _worker(session: Session):
+        async def _worker(idx: int):
             nonlocal done_bytes
+            session = sessions[idx]
             while True:
                 try:
                     part_idx = queue.get_nowait()
@@ -287,7 +424,10 @@ async def fast_upload_file(
                         retries += 1
                         if retries > 3:
                             raise
-                        await asyncio.sleep(0.5)
+                        await _close_sessions([session])
+                        session = await _create_single_media_session(client, dc_id)
+                        sessions[idx] = session
+                        await asyncio.sleep(0.25)
 
                 async with progress_lock:
                     done_bytes += len(chunk)
@@ -295,16 +435,17 @@ async def fast_upload_file(
                 await _safe_call_progress(progress, cur, file_size, progress_args)
 
         try:
-            await asyncio.gather(*(_worker(s) for s in sessions))
+            await asyncio.gather(*(_worker(idx) for idx in range(len(sessions))))
         finally:
             fh.close()
 
+        transfer_ok = True
         if is_big:
             return raw.types.InputFileBig(id=file_id, parts=total_parts, name=basename)
         md5_hex = await asyncio.to_thread(_compute_md5, file_path)
         return raw.types.InputFile(id=file_id, parts=total_parts, name=basename, md5_checksum=md5_hex)
     finally:
-        await _close_sessions(sessions)
+        await _release_media_sessions(client, dc_id, sessions, healthy=transfer_ok)
 
 
 async def fast_send_media(

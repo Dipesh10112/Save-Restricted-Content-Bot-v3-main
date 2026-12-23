@@ -34,6 +34,11 @@ async def stop_clients():
         except Exception as e:
             print(f"Error disconnecting telethon client: {e}", flush=True)
     try:
+        from utils.fast_transfer import close_all_fast_sessions
+        await close_all_fast_sessions()
+    except Exception as e:
+        print(f"Error closing fast media sessions: {e}", flush=True)
+    try:
         from utils.ui import close_ui_session
         await close_ui_session()
     except Exception as e:

@@ -28,6 +28,7 @@ from telethon import events
 from telethon.tl.types import DocumentAttributeVideo
 from utils.func import get_bot_settings, get_shortener_config, get_user_access_tier, get_video_metadata, screenshot
 from utils.shortener import build_telethon_verification_prompt
+from utils.fast_transfer import MIN_PARALLEL_SIZE, fast_send_media
 from utils.ui import send_styled_message
 from devgagantools import fast_upload
 from mutagen.id3 import ID3, TIT2, TPE1, COMM, APIC
@@ -91,6 +92,7 @@ async def process_audio(client, event, url):
         'format': 'bestaudio/best',
         'outtmpl': f"{random_filename}.%(ext)s",
         'postprocessors': [{'key': 'FFmpegExtractAudio', 'preferredcodec': 'mp3', 'preferredquality': '192'}],
+        'concurrent_fragment_downloads': 8,
         'quiet': True,
         'noplaylist': True,
     }
@@ -341,6 +343,7 @@ async def process_video(client, event, url, check_duration_and_size=False):
         'outtmpl': download_path,
         'format': 'best',
         'merge_output_format': 'mp4',
+        'concurrent_fragment_downloads': 8,
         'quiet': True,
     }
     prog = None
@@ -451,15 +454,32 @@ async def split_and_upload_file(app, sender, file_path, caption):
 
                 edit = await app.send_message(sender, f"💋 Part {part_number + 1} bhej rahi hoon, cutie~")
                 part_caption = f"🎬 **{caption}**\n\n📦 **Part:** `{part_number + 1}` • 💋 __LEO EXTRACTOR__"
-                await app.send_document(
-                    sender, document=part_file, caption=part_caption,
-                    progress=progress_bar,
-                    progress_args=(
-                        "⬆️ **Part bhej rahi hoon, jaan…**",
-                        edit,
-                        time.time()
+                sent_fast = False
+                if os.path.getsize(part_file) >= MIN_PARALLEL_SIZE:
+                    try:
+                        await fast_send_media(
+                            app,
+                            sender,
+                            part_file,
+                            caption=part_caption,
+                            progress=progress_bar,
+                            progress_args=("⬆️ **Part bhej rahi hoon, jaan…**", edit, time.time()),
+                            workers=8,
+                            force_document=True,
+                        )
+                        sent_fast = True
+                    except Exception as fe:
+                        logger.warning(f"Parallel split part upload fallback: {fe}")
+                if not sent_fast:
+                    await app.send_document(
+                        sender, document=part_file, caption=part_caption,
+                        progress=progress_bar,
+                        progress_args=(
+                            "⬆️ **Part bhej rahi hoon, jaan…**",
+                            edit,
+                            time.time()
+                        )
                     )
-                )
                 await edit.delete()
             finally:
                 if os.path.exists(part_file):

@@ -18,6 +18,7 @@ from utils.ui import (
     STYLE_PRIMARY,
     STYLE_SUCCESS,
     btn,
+    edit_styled_message,
     send_styled_message,
 )
 
@@ -25,7 +26,7 @@ MESS = (
     "🎀 <b>Apne Hisaab Se Saja Lo Mujhe, Cutie~</b> 💋\n"
     "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
     "<blockquote>"
-    "✨ Chat ID, Caption, Rename Tag, Thumbnail ya Session — "
+    "✨ Chat ID, Caption, Rename Tag, Thumbnail, ZIP Mode ya Session — "
     "jo chaaho niche colored buttons se badal lo, main tumhari har baat maanungi jaan 😉"
     "</blockquote>"
 )
@@ -35,22 +36,18 @@ active_conversations = {}
 _SETTINGS_CALLBACKS = {
     b'setchat', b'setrename', b'setcaption', b'setreplacement',
     b'addsession', b'delete', b'setthumb', b'logout', b'reset', b'remthumb',
+    b'togglezip',
 }
 
 
-@gf.on(events.NewMessage(incoming=True, pattern=r'^/settings(?:@\w+)?$'))
-async def settings_command(event):
-    if not event.is_private:
-        await event.respond(
-            "🙈 <b>Shh baby!</b> Yeh settings sabke saamne nahi, private chat mein kholo na~",
-            parse_mode="html",
-        )
-        return
-    user_id = event.sender_id
-    await send_settings_message(event.chat_id, user_id)
-
-
-async def send_settings_message(chat_id, user_id):
+async def _build_settings_view(user_id: int) -> tuple[str, list[list[dict]]]:
+    zip_extract = bool(await get_user_data_key(user_id, 'zip_extract', False))
+    zip_label = "Extract &amp; Upload 📦" if zip_extract else "Direct Upload 📁"
+    text = (
+        f"{MESS}\n\n"
+        f"📦 <b>ZIP File Mode:</b> <code>{zip_label}</code>\n"
+        f"<i>(Extract = zip khol ke andar ki files bhejungi • Direct = zip seedha bhejungi)</i>"
+    )
     rows = [
         [
             btn('📝 Set Chat ID', callback_data='setchat', style=STYLE_PRIMARY),
@@ -72,15 +69,38 @@ async def send_settings_message(chat_id, user_id):
             btn('🖼️ Set Thumbnail', callback_data='setthumb', style=STYLE_SUCCESS),
             btn('❌ Remove Thumbnail', callback_data='remthumb', style=STYLE_DANGER),
         ],
+        [
+            btn(
+                '📦 ZIP Mode: Extract ✅' if zip_extract else '📁 ZIP Mode: Direct',
+                callback_data='togglezip',
+                style=STYLE_SUCCESS if zip_extract else STYLE_PRIMARY,
+            ),
+        ],
     ]
     settings = await get_bot_settings()
     report_url = settings.get("admin_contact") or settings.get("join_link") or ""
     if is_valid_url(report_url):
         rows.append([btn('💋 Report / Talk to Admin', url=report_url, style=STYLE_DANGER)])
+    return text, rows
 
+
+@gf.on(events.NewMessage(incoming=True, pattern=r'^/settings(?:@\w+)?$'))
+async def settings_command(event):
+    if not event.is_private:
+        await event.respond(
+            "🙈 <b>Shh baby!</b> Yeh settings sabke saamne nahi, private chat mein kholo na~",
+            parse_mode="html",
+        )
+        return
+    user_id = event.sender_id
+    await send_settings_message(event.chat_id, user_id)
+
+
+async def send_settings_message(chat_id, user_id):
+    text, rows = await _build_settings_view(user_id)
     await send_styled_message(
         chat_id,
-        MESS,
+        text,
         rows=rows,
         parse_mode="HTML",
         telethon_client=gf,
@@ -93,6 +113,29 @@ async def callback_query_handler(event):
         return
 
     user_id = event.sender_id
+    if event.data == b'togglezip':
+        new_zip = not bool(await get_user_data_key(user_id, 'zip_extract', False))
+        await save_user_data(user_id, 'zip_extract', new_zip)
+        toast = (
+            "📦 Ab se ZIP extract karke files bhejungi, cutie~ 💋"
+            if new_zip
+            else "📁 Thik hai jaan, ab ZIP seedha direct bhejungi~ 😉"
+        )
+        try:
+            await event.answer(toast, alert=False)
+        except Exception:
+            pass
+        text, rows = await _build_settings_view(user_id)
+        await edit_styled_message(
+            event.chat_id,
+            event.message_id,
+            text,
+            rows=rows,
+            parse_mode="HTML",
+            telethon_event=event,
+        )
+        return
+
     try:
         await event.answer()
     except Exception:
@@ -195,7 +238,8 @@ async def callback_query_handler(event):
                     'replacement_words': '',
                     'rename_tag': '',
                     'caption': '',
-                    'chat_id': ''
+                    'chat_id': '',
+                    'zip_extract': '',
                 }}
             )
             thumbnail_path = f'{user_id}.jpg'

@@ -12,7 +12,11 @@ import aiohttp
 
 # Create and bind one event loop BEFORE importing Pyrogram, Telethon, or Motor
 # so every client/DB object stays attached to the exact same loop.
-_loop = asyncio.new_event_loop()
+try:
+    import uvloop
+    _loop = uvloop.new_event_loop()
+except ImportError:
+    _loop = asyncio.new_event_loop()
 asyncio.set_event_loop(_loop)
 
 from shared_client import start_client, stop_clients  # noqa: E402

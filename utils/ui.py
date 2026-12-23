@@ -248,8 +248,9 @@ async def edit_styled_message(
     parse_mode: str = "HTML",
     disable_web_page_preview: bool = True,
     pyro_message=None,
+    telethon_event=None,
 ):
-    """Edit a message via Bot API HTTP (supporting colored buttons), falling back to Pyrogram."""
+    """Edit a message via Bot API HTTP (supporting colored buttons), falling back to Pyrogram/Telethon."""
     payload: dict[str, Any] = {
         "chat_id": int(chat_id),
         "message_id": int(message_id),
@@ -284,6 +285,17 @@ async def edit_styled_message(
                 disable_web_page_preview=disable_web_page_preview,
             )
         except MessageNotModified:
+            return None
+    if telethon_event is not None:
+        tl_pm = "html" if str(parse_mode).upper() == "HTML" else None
+        try:
+            return await telethon_event.edit(
+                text,
+                buttons=to_telethon_buttons(rows),
+                parse_mode=tl_pm,
+                link_preview=not disable_web_page_preview,
+            )
+        except Exception:
             return None
     return None
 
