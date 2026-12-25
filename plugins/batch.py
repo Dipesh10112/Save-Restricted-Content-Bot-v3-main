@@ -9,6 +9,7 @@ import math
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 import zipfile
@@ -59,7 +60,7 @@ ACTIVE_USERS_FILE = "active_users.json"
 VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mkv', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.3gp', '.ogv'}
 AUDIO_EXTENSIONS = {'.mp3', '.wav', '.flac', '.aac', '.ogg', '.wma', '.m4a', '.opus', '.aiff', '.ac3'}
 IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp'}
-MAX_ZIP_FILES = 500
+MAX_ZIP_FILES = 2000
 MAX_ZIP_EXTRACT_BYTES = 8 * 1024 * 1024 * 1024
 MAX_FLOODWAIT_SLEEP = 60
 
@@ -421,12 +422,70 @@ def _build_download_name(m) -> str:
     return f"file_{ts}"
 
 
-def _extract_zip_safely(zip_path: str, dest_dir: str) -> tuple[list[str], str | None]:
-    """Safely extract non-junk, non-empty files from a ZIP archive into dest_dir."""
-    if not zipfile.is_zipfile(zip_path):
+def _collect_extracted_files(dest_real: str) -> tuple[list[str], str | None]:
+    """Collect regular, non-junk, non-empty extracted files safely inside dest_real."""
+    extracted: list[str] = []
+    total_size = 0
+    for root, dirs, files in os.walk(dest_real):
+        dirs[:] = [
+            dn for dn in sorted(dirs)
+            if dn != "__MACOSX" and not os.path.islink(os.path.join(root, dn))
+        ]
+        for fn in sorted(files):
+            if fn == ".DS_Store":
+                continue
+            fpath = os.path.join(root, fn)
+            if os.path.islink(fpath):
+                continue
+            real_p = os.path.realpath(fpath)
+            if not real_p.startswith(dest_real + os.sep) or not os.path.isfile(real_p):
+                continue
+            fsize = os.path.getsize(real_p)
+            if fsize <= 0:
+                continue
+            total_size += fsize
+            if total_size > MAX_ZIP_EXTRACT_BYTES:
+                return [], "zip_too_large"
+            extracted.append(real_p)
+            if len(extracted) > MAX_ZIP_FILES:
+                return [], f"too_many_files:{len(extracted)}"
+    if not extracted:
+        return [], "empty_zip"
+    return sorted(extracted), None
+
+
+def _extract_zip_with_unzip_cli(zip_path: str, dest_real: str) -> tuple[list[str], str | None]:
+    """Fallback extraction via `unzip` CLI (supports Deflate64, LZMA, etc.)."""
+    unzip_bin = shutil.which("unzip")
+    if not unzip_bin:
+        return [], "corrupt"
+    try:
+        res = subprocess.run(
+            [unzip_bin, "-o", "-qq", "-P", "", zip_path, "-d", dest_real],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+    except Exception:
         return [], "corrupt"
 
+    err_low = (res.stderr or "").lower()
+    if "incorrect password" in err_low or "skipping" in err_low and "password" in err_low:
+        return [], "encrypted"
+
+    files, err = _collect_extracted_files(dest_real)
+    if files:
+        return files, None
+    return [], (err if res.returncode == 0 else "corrupt")
+
+
+def _extract_zip_safely(zip_path: str, dest_dir: str) -> tuple[list[str], str | None]:
+    """Safely extract non-junk, non-empty files from a ZIP archive into dest_dir."""
     dest_real = os.path.realpath(dest_dir)
+    if not zipfile.is_zipfile(zip_path):
+        return _extract_zip_with_unzip_cli(zip_path, dest_real)
+
     extracted: list[str] = []
     try:
         with zipfile.ZipFile(zip_path, "r") as zf:
@@ -467,15 +526,39 @@ def _extract_zip_safely(zip_path: str, dest_dir: str) -> tuple[list[str], str | 
     except RuntimeError as e:
         if "encrypted" in str(e).lower() or "password" in str(e).lower():
             return [], "encrypted"
-        return [], "corrupt"
-    except zipfile.BadZipFile:
-        return [], "corrupt"
+        return _extract_zip_with_unzip_cli(zip_path, dest_real)
+    except (NotImplementedError, zipfile.BadZipFile):
+        return _extract_zip_with_unzip_cli(zip_path, dest_real)
     except Exception:
-        return [], "corrupt"
+        return _extract_zip_with_unzip_cli(zip_path, dest_real)
 
     if not extracted:
         return [], "empty_zip"
-    return extracted, None
+    return sorted(extracted), None
+
+
+def _build_zip_item_caption(zip_name: str, inner_rel_path: str, base_caption: str | None) -> str:
+    """Build caption containing both source ZIP filename and extracted inner file/video name."""
+    inner_ext = os.path.splitext(inner_rel_path)[1].lower()
+    item_icon = (
+        "🎬" if inner_ext in VIDEO_EXTENSIONS
+        else ("🎵" if inner_ext in AUDIO_EXTENSIONS
+              else ("🖼️" if inner_ext in IMAGE_EXTENSIONS else "📄"))
+    )
+    zip_clean = str(zip_name or "archive.zip").strip().replace("`", "'")
+    inner_clean = str(inner_rel_path or "file").strip().replace("`", "'")
+    meta_block = (
+        f"📦 **From ZIP:** `{zip_clean}`\n"
+        f"{item_icon} **File:** `{inner_clean}`"
+    )
+    if base_caption:
+        max_base = max(0, 1000 - len(meta_block) - 2)
+        if len(base_caption) > max_base:
+            base_trim = (base_caption[: max_base - 3] + "...") if max_base > 3 else base_caption[:max_base]
+        else:
+            base_trim = base_caption
+        return f"{meta_block}\n\n{base_trim}" if base_trim else meta_block
+    return meta_block[:1000]
 
 
 async def _split_video_with_ffmpeg(file_path: str, split_dir: str, total_duration: int, fsize_bytes: int) -> list[str]:
@@ -861,13 +944,16 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
             ft = f'{proc_text}\n\n{user_cap}' if proc_text and user_cap else (user_cap or proc_text)
             ft = ft or None
 
-            zip_extract = bool(await get_user_data_key(d, 'zip_extract', False))
+            zip_extract = bool(await get_user_data_key(d, 'zip_extract', True))
             doc_obj = getattr(m, "document", None)
             doc_name = (getattr(doc_obj, "file_name", "") or "").lower()
             doc_mime = (getattr(doc_obj, "mime_type", "") or "").lower()
             is_zip_doc = bool(
                 doc_obj is not None
-                and (doc_name.endswith(".zip") or doc_mime in {"application/zip", "application/x-zip-compressed"})
+                and (
+                    doc_name.endswith(".zip")
+                    or doc_mime in {"application/zip", "application/x-zip-compressed", "application/x-zip", "multipart/x-zip"}
+                )
             )
 
             if lt == 'public' and not emp.get(i, False) and not (zip_extract and is_zip_doc):
@@ -907,10 +993,13 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
             th = thumbnail(d)
             file_ext = os.path.splitext(f)[1].lower()
             should_try_zip = zip_extract and (
-                file_ext == '.zip' or (doc_obj is not None and zipfile.is_zipfile(f))
+                is_zip_doc or file_ext == '.zip' or (doc_obj is not None and zipfile.is_zipfile(f))
             )
 
             if should_try_zip:
+                zip_source_name = (
+                    getattr(doc_obj, "file_name", None) or os.path.basename(f) or "archive.zip"
+                ).strip()
                 try:
                     await c.edit_message_text(d, p.id, '📦 __ZIP khol rahi hoon, cutie… thoda wait karo~__ ✨')
                 except Exception:
@@ -918,34 +1007,48 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
                 extract_dir = tempfile.mkdtemp(prefix=f"zip_{d}_")
                 extracted_files, zip_err = await asyncio.to_thread(_extract_zip_safely, f, extract_dir)
                 if not zip_err and extracted_files:
+                    try:
+                        os.remove(f)
+                        f = None
+                    except Exception:
+                        pass
                     uploaded_ok = 0
                     oversize_inner = 0
                     total_inner = len(extracted_files)
                     for idx, inner_path in enumerate(extracted_files, 1):
                         if should_cancel(uid):
                             return 'Cancelled'
+                        inner_rel_path = os.path.relpath(inner_path, extract_dir).replace("\\", "/")
                         inner_renamed = await rename_file(inner_path, d, p)
+                        inner_cap = _build_zip_item_caption(zip_source_name, inner_rel_path, ft)
                         try:
                             await c.edit_message_text(
                                 d, p.id, f'📦 **ZIP ({idx}/{total_inner})** • ⬆️ __Bhej rahi hoon, jaan~__ 💋'
                             )
                         except Exception:
                             pass
-                        res_inner = await _upload_local_media(
-                            c,
-                            tcid,
-                            d,
-                            p,
-                            inner_renamed,
-                            ft,
-                            rtmid,
-                            th,
-                            fast_mode=fast_mode,
-                            workers=workers,
-                            kind="auto",
-                            step_label=f"📦 **ZIP ({idx}/{total_inner})** • ⬆️ **Bhej rahi hoon…**",
-                            cancel_uid=uid,
-                        )
+                        try:
+                            res_inner = await _upload_local_media(
+                                c,
+                                tcid,
+                                d,
+                                p,
+                                inner_renamed,
+                                inner_cap,
+                                rtmid,
+                                th,
+                                fast_mode=fast_mode,
+                                workers=workers,
+                                kind="auto",
+                                step_label=f"📦 **ZIP ({idx}/{total_inner})** • ⬆️ **Bhej rahi hoon…**",
+                                cancel_uid=uid,
+                            )
+                        finally:
+                            try:
+                                if inner_renamed and os.path.exists(inner_renamed):
+                                    os.remove(inner_renamed)
+                            except Exception:
+                                pass
                         if res_inner == 'Cancelled':
                             return 'Cancelled'
                         if res_inner == 'Oversize':
@@ -956,11 +1059,18 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
                         return f'Extracted ({uploaded_ok}/{total_inner}) 💋'
                     return 'Oversize' if oversize_inner == total_inner else 'Failed.'
 
-                if zip_err == "encrypted":
+                zip_err_notices = {
+                    "encrypted": "🔒 __Yeh ZIP password-protected hai jaan — bina password extract nahi ho sakti, isliye direct bhej rahi hoon 😘__",
+                    "zip_too_large": "🙈 __Extracted files size limit (8 GB) se zyada ho gaya, isliye archive direct bhej rahi hoon~__",
+                    "corrupt": "⚠️ __ZIP extract nahi ho paayi (corrupt ya unsupported format), isliye direct bhej rahi hoon~__",
+                    "empty_zip": "⚠️ __ZIP ke andar koi valid file nahi mili, isliye direct bhej rahi hoon~__",
+                }
+                notice_msg = zip_err_notices.get(zip_err)
+                if not notice_msg and str(zip_err or "").startswith("too_many_files:"):
+                    notice_msg = f"🙈 __ZIP mein bahut zyada files hain ({zip_err.split(':', 1)[1]}), isliye direct bhej rahi hoon~__"
+                if notice_msg:
                     try:
-                        await c.send_message(
-                            d, "🔒 __Yeh ZIP password-protected hai jaan — bina password extract nahi ho sakti, isliye direct bhej rahi hoon 😘__"
-                        )
+                        await c.send_message(d, notice_msg)
                     except Exception:
                         pass
 

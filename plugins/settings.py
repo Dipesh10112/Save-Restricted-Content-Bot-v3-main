@@ -44,7 +44,7 @@ _SETTINGS_CALLBACKS = {
 
 
 async def _build_settings_view(user_id: int) -> tuple[str, list[list[dict]]]:
-    zip_extract = bool(await get_user_data_key(user_id, 'zip_extract', False))
+    zip_extract = bool(await get_user_data_key(user_id, 'zip_extract', True))
     zip_label = "Extract &amp; Upload 📦" if zip_extract else "Direct Upload 📁"
     text = (
         f"{MESS}\n\n"
@@ -187,7 +187,7 @@ async def callback_query_handler(event):
         return
 
     if event.data == b'togglezip':
-        new_zip = not bool(await get_user_data_key(user_id, 'zip_extract', False))
+        new_zip = not bool(await get_user_data_key(user_id, 'zip_extract', True))
         await save_user_data(user_id, 'zip_extract', new_zip)
         toast = (
             "📦 Ab se ZIP extract karke files bhejungi, cutie~ 💋"
