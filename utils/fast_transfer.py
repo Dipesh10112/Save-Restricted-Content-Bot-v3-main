@@ -56,7 +56,22 @@ def _build_input_location(decoded: FileId):
 PART_SIZE = 512 * 1024  # 512 KB — valid for both GetFile and SaveBigFilePart
 MIN_PARALLEL_SIZE = 2 * 1024 * 1024  # Use parallel workers for files >= 2 MB
 BIG_FILE_THRESHOLD = 10 * 1024 * 1024  # Telegram requires SaveBigFilePart > 10 MB
+MAX_BOT_FILE_BYTES = 1995 * 1024 * 1024  # Telegram bot limit is 2000 MiB (4000 x 512 KB parts)
+SAFE_SPLIT_PART_BYTES = 1850 * 1024 * 1024  # Safe part size comfortably under 2000 MiB
 _MAX_POOL_PER_KEY = 16
+
+
+def copy_file_slice(src_path: str, offset: int, length: int, dst_path: str, buf_size: int = 4 * 1024 * 1024) -> None:
+    """Copy `length` bytes from `src_path` starting at `offset` into `dst_path` using bounded RAM."""
+    remaining = int(length)
+    with open(src_path, "rb") as src, open(dst_path, "wb") as dst:
+        src.seek(int(offset))
+        while remaining > 0:
+            chunk = src.read(min(buf_size, remaining))
+            if not chunk:
+                break
+            dst.write(chunk)
+            remaining -= len(chunk)
 
 # Pooled media sessions keyed by (id(client), dc_id) to reuse TCP/auth across batch files
 _MEDIA_POOL: dict[tuple[int, int], list[Session]] = {}

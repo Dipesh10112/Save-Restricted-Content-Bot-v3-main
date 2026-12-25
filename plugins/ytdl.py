@@ -32,7 +32,13 @@ from telethon import events
 
 from shared_client import app, client
 from plugins.growth import check_ban_and_notify, check_force_sub_or_prompt
-from utils.fast_transfer import MIN_PARALLEL_SIZE, fast_send_media
+from utils.fast_transfer import (
+    MAX_BOT_FILE_BYTES,
+    MIN_PARALLEL_SIZE,
+    SAFE_SPLIT_PART_BYTES,
+    copy_file_slice,
+    fast_send_media,
+)
 from utils.func import (
     get_bot_settings,
     get_shortener_config,
@@ -525,7 +531,7 @@ async def process_video(
                     temp_screenshot = generated_thumb
 
         fsize_bytes = os.path.getsize(download_path)
-        if fsize_bytes > 2 * 1024 * 1024 * 1024:
+        if fsize_bytes > MAX_BOT_FILE_BYTES:
             await prog.delete()
             prog = None
             split_notice = await app.send_message(
@@ -1030,54 +1036,49 @@ async def split_and_upload_file(pyro_app, sender: int, file_path: str, caption: 
 
     file_size = os.path.getsize(file_path)
     start = await pyro_app.send_message(sender, f"✨ File size: `{file_size / (1024 * 1024):.2f} MB`")
-    part_size = int(1.9 * 1024 * 1024 * 1024)
+    total_parts = max(2, math.ceil(file_size / SAFE_SPLIT_PART_BYTES))
+    base_name, file_ext = os.path.splitext(file_path)
 
-    part_number = 0
-    async with aiofiles.open(file_path, mode="rb") as f:
-        while True:
-            chunk = await f.read(part_size)
-            if not chunk:
-                break
+    for part_number in range(total_parts):
+        offset = part_number * SAFE_SPLIT_PART_BYTES
+        part_len = min(SAFE_SPLIT_PART_BYTES, file_size - offset)
+        if part_len <= 0:
+            break
+        part_file = f"{base_name}.part{part_number + 1:03d}{file_ext}"
 
-            base_name, file_ext = os.path.splitext(file_path)
-            part_file = f"{base_name}.part{str(part_number).zfill(3)}{file_ext}"
+        try:
+            await asyncio.to_thread(copy_file_slice, file_path, offset, part_len, part_file)
 
-            try:
-                async with aiofiles.open(part_file, mode="wb") as part_f:
-                    await part_f.write(chunk)
-
-                edit = await pyro_app.send_message(sender, f"💋 Part {part_number + 1} bhej rahi hoon, cutie~")
-                part_caption = f"🎬 **{caption}**\n\n📦 **Part:** `{part_number + 1}` • 💋 __LEO EXTRACTOR__"
-                sent_fast = False
-                if os.path.getsize(part_file) >= MIN_PARALLEL_SIZE:
-                    try:
-                        await fast_send_media(
-                            pyro_app,
-                            sender,
-                            part_file,
-                            caption=part_caption,
-                            progress=progress_bar,
-                            progress_args=("⬆️ **Part bhej rahi hoon, jaan…**", edit, time.time()),
-                            workers=8,
-                            force_document=True,
-                        )
-                        sent_fast = True
-                    except Exception as fe:
-                        logger.warning(f"Parallel split part upload fallback: {fe}")
-                if not sent_fast:
-                    await pyro_app.send_document(
+            edit = await pyro_app.send_message(sender, f"💋 Part {part_number + 1}/{total_parts} bhej rahi hoon, cutie~")
+            part_caption = f"🎬 **{caption}**\n\n📦 **Part:** `{part_number + 1}/{total_parts}` • 💋 __LEO EXTRACTOR__"
+            sent_fast = False
+            if os.path.getsize(part_file) >= MIN_PARALLEL_SIZE:
+                try:
+                    await fast_send_media(
+                        pyro_app,
                         sender,
-                        document=part_file,
+                        part_file,
                         caption=part_caption,
                         progress=progress_bar,
-                        progress_args=("⬆️ **Part bhej rahi hoon, jaan…**", edit, time.time()),
+                        progress_args=(f"⬆️ **Part {part_number + 1}/{total_parts} bhej rahi hoon…**", edit, time.time()),
+                        workers=8,
+                        force_document=True,
                     )
-                await edit.delete()
-            finally:
-                if os.path.exists(part_file):
-                    os.remove(part_file)
-
-            part_number += 1
+                    sent_fast = True
+                except Exception as fe:
+                    logger.warning(f"Parallel split part upload fallback: {fe}")
+            if not sent_fast:
+                await pyro_app.send_document(
+                    sender,
+                    document=part_file,
+                    caption=part_caption,
+                    progress=progress_bar,
+                    progress_args=(f"⬆️ **Part {part_number + 1}/{total_parts} bhej rahi hoon…**", edit, time.time()),
+                )
+            await edit.delete()
+        finally:
+            if os.path.exists(part_file):
+                os.remove(part_file)
 
     await start.delete()
     if os.path.exists(file_path):

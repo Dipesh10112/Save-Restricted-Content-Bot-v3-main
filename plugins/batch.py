@@ -5,6 +5,7 @@
 import asyncio
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -17,8 +18,11 @@ from pyrogram.enums import ParseMode
 from pyrogram.errors import FloodWait
 from config import API_ID, API_HASH
 from utils.fast_transfer import (
+    MAX_BOT_FILE_BYTES,
     MIN_PARALLEL_SIZE,
+    SAFE_SPLIT_PART_BYTES,
     close_client_media_sessions,
+    copy_file_slice,
     fast_download_media,
     fast_send_media,
 )
@@ -56,8 +60,7 @@ VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mkv', '.mov', '.wmv', '.flv', '.webm', '.m
 AUDIO_EXTENSIONS = {'.mp3', '.wav', '.flac', '.aac', '.ogg', '.wma', '.m4a', '.opus', '.aiff', '.ac3'}
 IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp'}
 MAX_ZIP_FILES = 500
-MAX_ZIP_EXTRACT_BYTES = 4 * 1024 * 1024 * 1024
-MAX_BOT_FILE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_ZIP_EXTRACT_BYTES = 8 * 1024 * 1024 * 1024
 MAX_FLOODWAIT_SLEEP = 60
 
 IGNORED_COMMANDS = [
@@ -475,6 +478,188 @@ def _extract_zip_safely(zip_path: str, dest_dir: str) -> tuple[list[str], str | 
     return extracted, None
 
 
+async def _split_video_with_ffmpeg(file_path: str, split_dir: str, total_duration: int, fsize_bytes: int) -> list[str]:
+    """Stream-copy split an oversized video into <= MAX_BOT_FILE_BYTES playable parts via ffmpeg."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin or total_duration < 10:
+        return []
+
+    target_bytes = int(1.65 * 1024 * 1024 * 1024)
+    est_parts = max(2, math.ceil(fsize_bytes / target_bytes))
+    seg_secs = max(10, int(total_duration // est_parts) or 10)
+    base_name, raw_ext = os.path.splitext(os.path.basename(file_path))
+    out_ext = raw_ext.lower() if raw_ext.lower() in {".mp4", ".mkv", ".mov", ".webm"} else ".mp4"
+    out_pattern = os.path.join(split_dir, f"{base_name}_part%03d{out_ext}")
+
+    proc = await asyncio.create_subprocess_exec(
+        ffmpeg_bin,
+        "-y",
+        "-i",
+        file_path,
+        "-map",
+        "0:v?",
+        "-map",
+        "0:a?",
+        "-c",
+        "copy",
+        "-f",
+        "segment",
+        "-segment_time",
+        str(seg_secs),
+        "-reset_timestamps",
+        "1",
+        "-avoid_negative_ts",
+        "make_zero",
+        out_pattern,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        await asyncio.wait_for(proc.communicate(), timeout=600)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return []
+
+    if proc.returncode != 0:
+        return []
+
+    parts = sorted(
+        os.path.join(split_dir, fn)
+        for fn in os.listdir(split_dir)
+        if fn.startswith(f"{base_name}_part") and fn.endswith(out_ext)
+    )
+    if not parts or any(os.path.getsize(pf) <= 0 or os.path.getsize(pf) > MAX_BOT_FILE_BYTES for pf in parts):
+        for pf in parts:
+            try:
+                os.remove(pf)
+            except Exception:
+                pass
+        return []
+    return parts
+
+
+async def _upload_oversize_split(
+    c,
+    tcid: int,
+    d: int,
+    p,
+    file_path: str,
+    fsize_bytes: int,
+    ft: str | None,
+    rtmid: int | None,
+    th: str | None,
+    *,
+    fast_mode: bool,
+    workers: int,
+    is_video: bool,
+    cancel_uid: int | None = None,
+) -> str:
+    """Split a >2GB file into <=1.85GB parts (ffmpeg playable for videos, buffered binary otherwise) and upload each part."""
+    size_gb = fsize_bytes / (1024 * 1024 * 1024)
+    try:
+        await c.edit_message_text(
+            d,
+            p.id,
+            f"✂️ __File 2GB se badi hai ({size_gb:.2f} GB) jaan — cute parts mein split karke bhej rahi hoon~__ 💋",
+        )
+    except Exception:
+        pass
+
+    split_dir = tempfile.mkdtemp(prefix=f"split_{d}_")
+    try:
+        video_parts: list[str] = []
+        if is_video:
+            mtd = await get_video_metadata(file_path)
+            dur = int(mtd.get("duration") or 0)
+            video_parts = await _split_video_with_ffmpeg(file_path, split_dir, dur, fsize_bytes)
+
+        if video_parts:
+            total_parts = len(video_parts)
+            uploaded = 0
+            for idx, part_path in enumerate(video_parts, 1):
+                if cancel_uid and should_cancel(cancel_uid):
+                    return 'Cancelled'
+                part_hdr = f"🎬 **Part {idx}/{total_parts}**"
+                part_cap = f"{part_hdr}\n\n{ft}" if ft else part_hdr
+                if len(part_cap) > 1000:
+                    part_cap = part_cap[:997] + "..."
+                res_p = await _upload_local_media(
+                    c,
+                    tcid,
+                    d,
+                    p,
+                    part_path,
+                    part_cap,
+                    rtmid,
+                    th,
+                    fast_mode=fast_mode,
+                    workers=workers,
+                    kind="video",
+                    step_label=f"🎬 **Part {idx}/{total_parts}** • ⬆️ **Bhej rahi hoon…**",
+                    allow_split=False,
+                    cancel_uid=cancel_uid,
+                )
+                try:
+                    os.remove(part_path)
+                except Exception:
+                    pass
+                if 'Done' in res_p:
+                    uploaded += 1
+            return f'Done (Split {uploaded}/{total_parts} parts) 💋' if uploaded > 0 else 'Failed.'
+
+        # Buffered binary chunk split (~1.85 GB each) so documents/archives never exceed Telegram's 2000 MiB bot limit
+        total_parts = max(2, math.ceil(fsize_bytes / SAFE_SPLIT_PART_BYTES))
+        base_name = os.path.basename(file_path)
+        uploaded = 0
+        for idx in range(total_parts):
+            if cancel_uid and should_cancel(cancel_uid):
+                return 'Cancelled'
+            offset = idx * SAFE_SPLIT_PART_BYTES
+            part_len = min(SAFE_SPLIT_PART_BYTES, fsize_bytes - offset)
+            part_path = os.path.join(split_dir, f"{base_name}.part{idx + 1:03d}")
+            try:
+                await c.edit_message_text(
+                    d,
+                    p.id,
+                    f"📦 **Part {idx + 1}/{total_parts}** ready kar rahi hoon, cutie~ ✨",
+                )
+            except Exception:
+                pass
+            await asyncio.to_thread(copy_file_slice, file_path, offset, part_len, part_path)
+            part_hdr = f"📦 **Part {idx + 1}/{total_parts}** (`{base_name}`)"
+            part_cap = f"{part_hdr}\n\n{ft}" if ft else part_hdr
+            if len(part_cap) > 1000:
+                part_cap = part_cap[:997] + "..."
+            res_p = await _upload_local_media(
+                c,
+                tcid,
+                d,
+                p,
+                part_path,
+                part_cap,
+                rtmid,
+                th,
+                fast_mode=fast_mode,
+                workers=workers,
+                kind="document",
+                step_label=f"📦 **Part {idx + 1}/{total_parts}** • ⬆️ **Bhej rahi hoon…**",
+                allow_split=False,
+                cancel_uid=cancel_uid,
+            )
+            try:
+                os.remove(part_path)
+            except Exception:
+                pass
+            if 'Done' in res_p:
+                uploaded += 1
+        return f'Done (Split {uploaded}/{total_parts} parts) 💋' if uploaded > 0 else 'Failed.'
+    finally:
+        shutil.rmtree(split_dir, ignore_errors=True)
+
+
 async def _upload_local_media(
     c,
     tcid: int,
@@ -490,10 +675,30 @@ async def _upload_local_media(
     kind: str = "auto",
     audio_meta: dict | None = None,
     step_label: str = "⬆️ **Tumhare paas bhej rahi hoon…**",
+    allow_split: bool = True,
+    cancel_uid: int | None = None,
 ) -> str:
-    """Upload a local media file using parallel MTProto when eligible, with FloodWait retries."""
+    """Upload a local media file using parallel MTProto when eligible, with FloodWait retries & >2GB auto-split."""
     fsize_bytes = os.path.getsize(file_path)
+    file_ext = os.path.splitext(file_path)[1].lower()
+    is_video = kind == "video" or (kind == "auto" and file_ext in VIDEO_EXTENSIONS)
     if fsize_bytes > MAX_BOT_FILE_BYTES:
+        if allow_split:
+            return await _upload_oversize_split(
+                c,
+                tcid,
+                d,
+                p,
+                file_path,
+                fsize_bytes,
+                ft,
+                rtmid,
+                th,
+                fast_mode=fast_mode,
+                workers=workers,
+                is_video=is_video,
+                cancel_uid=cancel_uid,
+            )
         try:
             await c.edit_message_text(
                 d, p.id, '🙈 **Uff jaan! File 2GB se badi hai — yeh thodi zyada heavy hai baby~**'
@@ -502,8 +707,6 @@ async def _upload_local_media(
             pass
         return 'Oversize'
 
-    file_ext = os.path.splitext(file_path)[1].lower()
-    is_video = kind == "video" or (kind == "auto" and file_ext in VIDEO_EXTENSIONS)
     is_audio = kind == "audio" or (kind == "auto" and file_ext in AUDIO_EXTENSIONS)
     is_photo = kind == "photo" or (kind == "auto" and file_ext in IMAGE_EXTENSIONS and fsize_bytes <= 10 * 1024 * 1024)
     use_parallel_up = fast_mode and fsize_bytes >= MIN_PARALLEL_SIZE and not is_photo
@@ -741,7 +944,10 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
                             workers=workers,
                             kind="auto",
                             step_label=f"📦 **ZIP ({idx}/{total_inner})** • ⬆️ **Bhej rahi hoon…**",
+                            cancel_uid=uid,
                         )
+                        if res_inner == 'Cancelled':
+                            return 'Cancelled'
                         if res_inner == 'Oversize':
                             oversize_inner += 1
                         elif 'Done' in res_inner:
@@ -804,6 +1010,7 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
                 workers=workers,
                 kind=kind,
                 audio_meta=audio_meta,
+                cancel_uid=uid,
             )
 
         elif m.text:
