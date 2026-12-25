@@ -14,6 +14,45 @@ from pyrogram.errors import FloodWait
 from pyrogram.file_id import FileId, FileType
 from pyrogram.session import Auth, Session
 
+_MEDIA_ATTRS = (
+    "document",
+    "video",
+    "audio",
+    "photo",
+    "animation",
+    "voice",
+    "video_note",
+    "sticker",
+)
+
+
+def _get_media_object(message):
+    """Return (media_type, media_obj) for downloadable media on a Pyrogram Message."""
+    if message is None:
+        return None, None
+    for attr in _MEDIA_ATTRS:
+        obj = getattr(message, attr, None)
+        if obj is not None:
+            return attr, obj
+    return None, None
+
+
+def _build_input_location(decoded: FileId):
+    """Build raw InputFileLocation from a decoded Pyrogram FileId."""
+    if decoded.file_type == FileType.PHOTO:
+        return raw.types.InputPhotoFileLocation(
+            id=decoded.media_id,
+            access_hash=decoded.access_hash,
+            file_reference=decoded.file_reference,
+            thumb_size=decoded.thumbnail_size,
+        )
+    return raw.types.InputDocumentFileLocation(
+        id=decoded.media_id,
+        access_hash=decoded.access_hash,
+        file_reference=decoded.file_reference,
+        thumb_size=decoded.thumbnail_size,
+    )
+
 PART_SIZE = 512 * 1024  # 512 KB — valid for both GetFile and SaveBigFilePart
 MIN_PARALLEL_SIZE = 2 * 1024 * 1024  # Use parallel workers for files >= 2 MB
 BIG_FILE_THRESHOLD = 10 * 1024 * 1024  # Telegram requires SaveBigFilePart > 10 MB
@@ -291,8 +330,12 @@ async def fast_download_media(
                                 limit=PART_SIZE,
                             )
                         )
+                        if not isinstance(res, raw.types.upload.File):
+                            raise NotImplementedError("Non-direct upload.File response (CDN redirect)")
                         chunk = res.bytes
                         break
+                    except NotImplementedError:
+                        raise
                     except FloodWait as fw:
                         retries += 1
                         if retries > 5:
