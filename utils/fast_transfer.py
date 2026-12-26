@@ -700,15 +700,32 @@ async def prepare_caption_payload(
     return clean_text, raw_to_type_entities(client, clean_raw), clean_raw
 
 
+def extract_sent_message_id(send_result) -> int | None:
+    """Extract message_id from either a Pyrogram Message or raw.types.Updates response."""
+    if send_result is None:
+        return None
+    direct_id = getattr(send_result, "id", None)
+    if direct_id:
+        return int(direct_id)
+    for upd in getattr(send_result, "updates", None) or ():
+        msg = getattr(upd, "message", None)
+        if msg is not None and getattr(msg, "id", None):
+            return int(msg.id)
+        if isinstance(upd, raw.types.UpdateMessageID) and getattr(upd, "id", None):
+            return int(upd.id)
+    return None
+
+
 async def fast_send_media(
     client,
-    chat_id: int,
+    chat_id: int | str,
     file_path: str,
     caption=None,
     thumb: str | None = None,
     attributes: list | None = None,
     mime_type: str | None = None,
     reply_to_message_id: int | None = None,
+    message_thread_id: int | None = None,
     progress: Callable | None = None,
     progress_args: tuple = (),
     workers: int = 8,
@@ -738,11 +755,13 @@ async def fast_send_media(
         thumb=thumb_input,
         force_file=force_document,
     )
-    reply_to = (
-        raw.types.InputReplyToMessage(reply_to_msg_id=int(reply_to_message_id))
-        if reply_to_message_id
-        else None
-    )
+    if reply_to_message_id or message_thread_id:
+        reply_to = raw.types.InputReplyToMessage(
+            reply_to_msg_id=int(reply_to_message_id or message_thread_id),
+            top_msg_id=int(message_thread_id) if message_thread_id else None,
+        )
+    else:
+        reply_to = None
     try:
         return await client.invoke(
             raw.functions.messages.SendMedia(

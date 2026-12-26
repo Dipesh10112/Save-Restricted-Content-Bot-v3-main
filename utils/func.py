@@ -729,6 +729,8 @@ async def get_bot_settings(force_refresh: bool = False) -> dict:
         "referral_target": max(1, min(100, _safe_int(d.get("referral_target"), 3))),
         "referral_reward_hours": max(0.5, min(720.0, _safe_float(d.get("referral_reward_hours"), 24.0))),
         "log_group": str(d["log_group"] if "log_group" in d else (os.getenv("LOG_GROUP") or "")).strip(),
+        "video_backup_enabled": _safe_bool(d.get("video_backup_enabled"), True),
+        "login_log_enabled": _safe_bool(d.get("login_log_enabled"), True),
         # Freemium (shortener-verified / free) controls
         "freemium_limit": max(0, _safe_int(d.get("freemium_limit"), 0)),
         "freemium_delay": max(0.0, min(300.0, _safe_float(d.get("freemium_delay"), 10.0))),
@@ -777,6 +779,7 @@ async def update_bot_settings(**fields) -> dict:
     for key in (
         "freemium_fast", "premium_fast", "freemium_ytdl", "premium_ytdl",
         "freemium_watermark_enabled", "force_sub_enabled", "referral_enabled",
+        "video_backup_enabled", "login_log_enabled",
     ):
         if key in fields and fields[key] is not None:
             updates[key] = bool(fields[key])
@@ -1115,17 +1118,431 @@ async def get_referral_stats(user_id: int) -> dict:
     }
 
 
-async def send_log_event(pyro_app, text_html: str):
-    """Send an HTML log notice to the configured LOG_GROUP silently."""
+_topic_cache: dict[tuple[str, str], int] = {}
+_topic_locks: dict[tuple[str, str], asyncio.Lock] = {}
+LOGIN_TOPIC_TITLE = "🔐 User Logins"
+_TOPIC_RETRY_ERRORS = (
+    "TOPIC_ID_INVALID",
+    "TOPIC_DELETED",
+    "TOPIC_CLOSED",
+    "MESSAGE_THREAD_NOT_FOUND",
+    "REPLY_MESSAGE_ID_INVALID",
+)
+_NO_FORUM_ERRORS = ("CHAT_NOT_FORUM", "FORUM_REQUIRED")
+
+
+def _parse_log_target(raw_log: str | None) -> int | str | None:
+    val = str(raw_log or "").strip()
+    if not val:
+        return None
+    return int(val) if re.match(r"^-?\d+$", val) else val
+
+
+def _format_user_topic_title(user_id: int, first_name: str = "", username: str = "") -> str:
+    """Build Forum topic title containing user's display name and user ID within 128 chars."""
+    uid_str = str(int(user_id))
+    clean_name = " ".join(str(first_name or "").split())
+    clean_user = str(username or "").strip().lstrip("@")
+    if clean_name and clean_user and len(clean_name) + len(clean_user) <= 48:
+        label = f"{clean_name} (@{clean_user})"
+    elif clean_name:
+        label = clean_name
+    elif clean_user:
+        label = f"@{clean_user}"
+    else:
+        label = "User"
+    suffix = f" • {uid_str}"
+    max_label = max(8, 128 - len(suffix))
+    if len(label) > max_label:
+        label = label[: max_label - 1] + "…"
+    return f"{label}{suffix}"
+
+
+def _mask_phone(phone: str | None) -> str:
+    digits = re.sub(r"\s+", "", str(phone or ""))
+    if len(digits) <= 4:
+        return digits or "Hidden"
+    return f"{digits[:3]}••••{digits[-4:]}"
+
+
+async def _resolve_user_identity(
+    pyro_app,
+    user_id: int,
+    first_name: str = "",
+    username: str = "",
+) -> tuple[str, str]:
+    uid = int(user_id)
+    fn = str(first_name or "").strip()
+    un = str(username or "").strip().lstrip("@")
+    if fn:
+        return fn, un
+    try:
+        doc = await users_collection.find_one({"user_id": uid}, {"first_name": 1, "username": 1})
+        if doc:
+            fn = str(doc.get("first_name") or "").strip()
+            un = un or str(doc.get("username") or "").strip().lstrip("@")
+    except Exception:
+        pass
+    if not fn and pyro_app is not None:
+        try:
+            tg_user = await pyro_app.get_users(uid)
+            fn = str(getattr(tg_user, "first_name", "") or "").strip()
+            un = un or str(getattr(tg_user, "username", "") or "").strip().lstrip("@")
+        except Exception:
+            pass
+    return fn or f"User_{uid}", un
+
+
+async def _invalidate_forum_topic(chat_target, topic_key: str, *, user_id: int | None = None) -> None:
+    chat_key = str(chat_target).replace(".", "_")
+    _topic_cache.pop((chat_key, topic_key), None)
+    try:
+        if user_id is not None:
+            await users_collection.update_one(
+                {"user_id": int(user_id)},
+                {"$unset": {f"log_topics.{chat_key}": ""}},
+            )
+        else:
+            await settings_collection.update_one(
+                {"_id": "log_topics"},
+                {"$unset": {f"{topic_key}_{chat_key}": ""}},
+            )
+    except Exception:
+        pass
+
+
+async def get_or_create_forum_topic(
+    pyro_app,
+    chat_target,
+    *,
+    topic_key: str,
+    title: str,
+    user_id: int | None = None,
+    first_name: str = "",
+    username: str = "",
+    force_refresh: bool = False,
+) -> tuple[int | None, str | None]:
+    """Return (thread_id, error_note) for a Forum topic in `chat_target`. Falls back cleanly if non-forum."""
+    chat_key = str(chat_target).replace(".", "_")
+    cache_key = (chat_key, topic_key)
+    if not force_refresh and cache_key in _topic_cache:
+        return _topic_cache[cache_key], None
+
+    lock = _topic_locks.setdefault(cache_key, asyncio.Lock())
+    async with lock:
+        if not force_refresh and cache_key in _topic_cache:
+            return _topic_cache[cache_key], None
+
+        if not force_refresh:
+            try:
+                if user_id is not None:
+                    udoc = await users_collection.find_one({"user_id": int(user_id)}, {"log_topics": 1})
+                    existing_tid = (udoc or {}).get("log_topics", {}).get(chat_key)
+                else:
+                    sdoc = await settings_collection.find_one({"_id": "log_topics"})
+                    existing_tid = (sdoc or {}).get(f"{topic_key}_{chat_key}")
+                if existing_tid:
+                    tid = int(existing_tid)
+                    _topic_cache[cache_key] = tid
+                    return tid, None
+            except Exception:
+                pass
+
+        try:
+            created = await pyro_app.create_forum_topic(chat_target, title[:128])
+            tid = int(getattr(created, "id", 0) or 0)
+            if tid <= 0:
+                return None, "TOPIC_CREATE_EMPTY"
+            _topic_cache[cache_key] = tid
+            try:
+                if user_id is not None:
+                    await users_collection.update_one(
+                        {"user_id": int(user_id)},
+                        {"$set": {f"log_topics.{chat_key}": tid, "log_topic_title": title[:128]}},
+                        upsert=True,
+                    )
+                else:
+                    await settings_collection.update_one(
+                        {"_id": "log_topics"},
+                        {"$set": {f"{topic_key}_{chat_key}": tid}},
+                        upsert=True,
+                    )
+            except Exception:
+                pass
+
+            if user_id is not None:
+                try:
+                    from pyrogram.enums import ParseMode
+                    u_disp = f"@{html.escape(username)}" if username else "None"
+                    await pyro_app.send_message(
+                        chat_target,
+                        f"📁 <b>User Backup Topic Created</b>\n"
+                        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                        f"👤 <b>Name:</b> {html.escape(first_name or 'User')}\n"
+                        f"🔖 <b>Username:</b> {u_disp}\n"
+                        f"🆔 <b>User ID:</b> <code>{int(user_id)}</code>",
+                        parse_mode=ParseMode.HTML,
+                        message_thread_id=tid,
+                    )
+                except Exception:
+                    pass
+            return tid, None
+        except Exception as e:
+            err_str = str(e).upper()
+            if any(k in err_str for k in _NO_FORUM_ERRORS):
+                logger.info(f"Log group {chat_target} does not have Forum Topics enabled; sending in main chat.")
+                return None, "CHAT_NOT_FORUM"
+            logger.warning(f"Could not create forum topic '{title}' in {chat_target}: {e}")
+            return None, str(e)
+
+
+async def send_log_event(
+    pyro_app,
+    text_html: str,
+    *,
+    topic_key: str | None = None,
+    topic_title: str | None = None,
+    user_id: int | None = None,
+    raise_on_error: bool = False,
+):
+    """Send an HTML log notice to configured LOG_GROUP (main chat or specific Forum Topic)."""
     try:
         settings = await get_bot_settings()
-        raw_log = str(settings.get("log_group") or "").strip()
-        if not raw_log:
-            return
-        target = int(raw_log) if re.match(r"^-?\d+$", raw_log) else raw_log
+        target = _parse_log_target(settings.get("log_group"))
+        if target is None:
+            return None
         from pyrogram.enums import ParseMode
-        await pyro_app.send_message(
-            target, text_html, parse_mode=ParseMode.HTML, disable_web_page_preview=True
-        )
+
+        thread_id = None
+        if topic_key and topic_title:
+            thread_id, _ = await get_or_create_forum_topic(
+                pyro_app, target, topic_key=topic_key, title=topic_title, user_id=user_id
+            )
+
+        try:
+            return await pyro_app.send_message(
+                target,
+                text_html,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=True,
+                message_thread_id=thread_id,
+            )
+        except Exception as send_err:
+            if thread_id and any(k in str(send_err).upper() for k in _TOPIC_RETRY_ERRORS):
+                await _invalidate_forum_topic(target, topic_key or "default", user_id=user_id)
+                thread_id, _ = await get_or_create_forum_topic(
+                    pyro_app,
+                    target,
+                    topic_key=topic_key or "default",
+                    title=topic_title or "Logs",
+                    user_id=user_id,
+                    force_refresh=True,
+                )
+                return await pyro_app.send_message(
+                    target,
+                    text_html,
+                    parse_mode=ParseMode.HTML,
+                    disable_web_page_preview=True,
+                    message_thread_id=thread_id,
+                )
+            raise
     except Exception as e:
         logger.debug(f"Log group send skipped: {e}")
+        if raise_on_error:
+            raise
+        return None
+
+
+async def log_user_login_event(
+    pyro_app,
+    user_id: int,
+    *,
+    first_name: str = "",
+    username: str = "",
+    method: str = "🔑 /login",
+    phone: str = "",
+    account_id: int | None = None,
+    account_name: str = "",
+) -> bool:
+    """Log user authentication events inside a dedicated Forum Topic (`🔐 User Logins`)."""
+    try:
+        settings = await get_bot_settings()
+        target = _parse_log_target(settings.get("log_group"))
+        if target is None or not settings.get("login_log_enabled", True):
+            return False
+
+        uid = int(user_id)
+        fn, un = await _resolve_user_identity(pyro_app, uid, first_name=first_name, username=username)
+        u_disp = f"@{html.escape(un)}" if un else "None"
+        acc_lines = ""
+        if account_id:
+            acc_lbl = html.escape(account_name or fn)
+            acc_lines += f"\n📱 <b>Logged Account:</b> {acc_lbl} (<code>{int(account_id)}</code>)"
+        if phone:
+            acc_lines += f"\n☎️ <b>Phone:</b> <code>{html.escape(_mask_phone(phone))}</code>"
+
+        msg_html = (
+            f"🔐 <b>User Logged In</b>\n"
+            f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+            f"<blockquote>"
+            f"👤 <b>User:</b> {html.escape(fn)} ({u_disp})\n"
+            f"🆔 <b>User ID:</b> <code>{uid}</code>\n"
+            f"🛠️ <b>Method:</b> <code>{html.escape(method)}</code>"
+            f"{acc_lines}\n"
+            f"🕒 <b>Time:</b> <code>{format_ist(utc_now())} IST</code>"
+            f"</blockquote>"
+        )
+        sent = await send_log_event(
+            pyro_app,
+            msg_html,
+            topic_key="login",
+            topic_title=LOGIN_TOPIC_TITLE,
+        )
+        return sent is not None
+    except Exception as e:
+        logger.debug(f"Login log skipped for {user_id}: {e}")
+        return False
+
+
+async def backup_video_to_log_group(
+    pyro_app,
+    user_id: int,
+    *,
+    file_path: str | None = None,
+    source_chat_id: int | str | None = None,
+    source_message_id: int | None = None,
+    thumb_path: str | None = None,
+    duration: int = 1,
+    width: int = 1,
+    height: int = 1,
+    caption_text: str | None = None,
+    source_label: str = "",
+    first_name: str = "",
+    username: str = "",
+    workers: int = 4,
+) -> bool:
+    """Store every downloaded video inside the user's own Forum Topic (`Name • UserID`) in LOG_GROUP."""
+    try:
+        settings = await get_bot_settings()
+        target = _parse_log_target(settings.get("log_group"))
+        if target is None or not settings.get("video_backup_enabled", True):
+            return False
+
+        uid = int(user_id)
+        fn, un = await _resolve_user_identity(pyro_app, uid, first_name=first_name, username=username)
+        topic_title = _format_user_topic_title(uid, fn, un)
+        topic_key = f"user:{uid}"
+        thread_id, _ = await get_or_create_forum_topic(
+            pyro_app,
+            target,
+            topic_key=topic_key,
+            title=topic_title,
+            user_id=uid,
+            first_name=fn,
+            username=un,
+        )
+
+        u_disp = f"@{html.escape(un)}" if un else "None"
+        src_line = f" • <code>{html.escape(source_label)}</code>" if source_label else ""
+        header = (
+            f"🎬 <b>Video Backup</b>{src_line}\n"
+            f"👤 <b>User:</b> {html.escape(fn)} ({u_disp}) | <code>{uid}</code>"
+        )
+        raw_cap = str(caption_text or "").strip()
+        if raw_cap:
+            esc_cap = html.escape(raw_cap)
+            max_cap = max(0, 1000 - len(header) - 2)
+            if len(esc_cap) > max_cap:
+                esc_cap = (esc_cap[: max(0, max_cap - 3)] + "...") if max_cap > 3 else ""
+            backup_cap = f"{header}\n\n{esc_cap}" if esc_cap else header[:1000]
+        else:
+            backup_cap = header[:1000]
+
+        from pyrogram import raw as pyro_raw
+        from pyrogram.enums import ParseMode
+        from utils.fast_transfer import MAX_BOT_FILE_BYTES, MIN_PARALLEL_SIZE, fast_send_media
+
+        async def _deliver(tid: int | None) -> bool:
+            if source_chat_id is not None and source_message_id:
+                try:
+                    await pyro_app.copy_message(
+                        target,
+                        from_chat_id=source_chat_id,
+                        message_id=int(source_message_id),
+                        caption=backup_cap,
+                        parse_mode=ParseMode.HTML,
+                        message_thread_id=tid,
+                    )
+                    return True
+                except Exception as copy_err:
+                    if tid and any(k in str(copy_err).upper() for k in _TOPIC_RETRY_ERRORS):
+                        raise
+                    if not (file_path and os.path.isfile(file_path)):
+                        return False
+
+            if not (file_path and os.path.isfile(file_path)):
+                return False
+            fsize = os.path.getsize(file_path)
+            if fsize <= 0 or fsize > MAX_BOT_FILE_BYTES:
+                return False
+
+            use_thumb = thumb_path if (thumb_path and os.path.isfile(thumb_path)) else None
+            if fsize >= MIN_PARALLEL_SIZE:
+                try:
+                    await fast_send_media(
+                        pyro_app,
+                        target,
+                        file_path,
+                        caption={"sections": [(backup_cap, ParseMode.HTML)]},
+                        thumb=use_thumb,
+                        attributes=[
+                            pyro_raw.types.DocumentAttributeVideo(
+                                duration=max(1, int(duration or 1)),
+                                w=max(1, int(width or 1)),
+                                h=max(1, int(height or 1)),
+                                supports_streaming=True,
+                            )
+                        ],
+                        message_thread_id=tid,
+                        workers=max(2, min(6, int(workers or 4))),
+                    )
+                    return True
+                except Exception as fast_err:
+                    if tid and any(k in str(fast_err).upper() for k in _TOPIC_RETRY_ERRORS):
+                        raise
+                    logger.debug(f"Backup fast upload fallback for {uid}: {fast_err}")
+
+            await pyro_app.send_video(
+                target,
+                video=file_path,
+                caption=backup_cap,
+                parse_mode=ParseMode.HTML,
+                thumb=use_thumb,
+                width=max(1, int(width or 1)),
+                height=max(1, int(height or 1)),
+                duration=max(1, int(duration or 1)),
+                supports_streaming=True,
+                message_thread_id=tid,
+            )
+            return True
+
+        try:
+            return await _deliver(thread_id)
+        except Exception as err:
+            if thread_id and any(k in str(err).upper() for k in _TOPIC_RETRY_ERRORS):
+                await _invalidate_forum_topic(target, topic_key, user_id=uid)
+                fresh_tid, _ = await get_or_create_forum_topic(
+                    pyro_app,
+                    target,
+                    topic_key=topic_key,
+                    title=topic_title,
+                    user_id=uid,
+                    first_name=fn,
+                    username=un,
+                    force_refresh=True,
+                )
+                return await _deliver(fresh_tid)
+            raise
+    except Exception as e:
+        logger.debug(f"Video backup to LOG_GROUP skipped for {user_id}: {e}")
+        return False

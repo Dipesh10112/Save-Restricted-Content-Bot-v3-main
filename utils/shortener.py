@@ -373,6 +373,9 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
     ref_tgt = int(settings.get("referral_target", 3))
     ref_hrs = float(settings.get("referral_reward_hours", 24.0))
     log_grp = settings.get("log_group") or "Not Set"
+    vb_on = bool(settings.get("video_backup_enabled", True))
+    ll_on = bool(settings.get("login_log_enabled", True))
+    log_sub = f" ({'🎥 Backup' if vb_on else 'No Backup'} • {'🔐 Login Topic' if ll_on else 'No Login Log'})" if log_grp != "Not Set" else ""
 
     prefix = f"{notice}\n\n" if notice else ""
     text = (
@@ -387,7 +390,7 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
         f"🔗 <b>URL Shortener:</b> {sh_status} (<code>{sh_hrs}</code>)\n"
         f"🔒 <b>Force-Sub:</b> {'🟢 ON' if fsub_on else '🔴 OFF'} (<code>{html.escape(fsub_ch)}</code>)\n"
         f"🎁 <b>Referral:</b> {'🟢 ON' if ref_on else '🔴 OFF'} (<code>{ref_tgt} invites → {format_hours_label(ref_hrs)}</code>)\n"
-        f"🪵 <b>Log Group:</b> <code>{html.escape(log_grp)}</code>\n"
+        f"🪵 <b>Log Group:</b> <code>{html.escape(log_grp)}</code>{log_sub}\n"
         f"🍪 <b>YT Cookies:</b> {'🟢 Set' if yt_cookies_set else '⚪ Not Set'}  •  "
         f"📸 <b>Insta Cookies:</b> {'🟢 Set' if insta_cookies_set else '⚪ Not Set'}"
         f"</blockquote>\n\n"
@@ -413,7 +416,7 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
             btn("🎁 Referral", callback_data="admin_cb:ref_panel", style=STYLE_SUCCESS if ref_on else STYLE_PRIMARY),
         ],
         [
-            btn("🪵 Log Group", callback_data="admin_cb:log_group", style=STYLE_PRIMARY),
+            btn("🪵 Log Group & Backup", callback_data="admin_cb:log_panel", style=STYLE_SUCCESS if log_grp != "Not Set" else STYLE_PRIMARY),
             btn("🍪 YT Cookies", callback_data="admin_cb:yt_cookies", style=STYLE_SUCCESS if yt_cookies_set else STYLE_PRIMARY),
         ],
         [
@@ -425,6 +428,47 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
         ],
         [
             btn("🔙 Back", callback_data="start_home", style=STYLE_PRIMARY),
+            btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER),
+        ],
+    ]
+    return text, rows
+
+
+def render_log_group_panel(settings: dict, notice: str = "") -> tuple[str, list[list[dict]]]:
+    log_grp = settings.get("log_group") or "Not Set"
+    vb_on = bool(settings.get("video_backup_enabled", True))
+    ll_on = bool(settings.get("login_log_enabled", True))
+    prefix = f"{notice}\n\n" if notice else ""
+    text = (
+        f"{prefix}"
+        f"🪵 <b>Log Group &amp; Backup Studio</b>\n"
+        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        f"<blockquote>"
+        f"📢 <b>Log Group ID:</b> <code>{html.escape(log_grp)}</code>\n"
+        f"🎥 <b>Video Backup (User Topics):</b> {'🟢 ON' if vb_on else '🔴 OFF'}\n"
+        f"🔐 <b>Login Logs (Separate Topic):</b> {'🟢 ON' if ll_on else '🔴 OFF'}"
+        f"</blockquote>\n\n"
+        f"<i>Setup: Ek Forum Supergroup mein Topics ON karke Bot ko Admin (Manage Topics permission) banayein. Har user ke videos uske Name + ID ke topic mein backup honge, aur logins alag <b>🔐 User Logins</b> topic mein aayenge.</i>"
+    )
+    rows = [
+        [
+            btn("🪵 Set Log Group ID", callback_data="admin_cb:log_group", style=STYLE_PRIMARY),
+            btn("🧪 Test Topics", callback_data="admin_cb:log_test", style=STYLE_PRIMARY),
+        ],
+        [
+            btn(
+                f"🎥 Video Backup: {'ON' if vb_on else 'OFF'}",
+                callback_data="admin_cb:log_toggle_backup",
+                style=STYLE_SUCCESS if vb_on else STYLE_DANGER,
+            ),
+            btn(
+                f"🔐 Login Topic: {'ON' if ll_on else 'OFF'}",
+                callback_data="admin_cb:log_toggle_login",
+                style=STYLE_SUCCESS if ll_on else STYLE_DANGER,
+            ),
+        ],
+        [
+            btn("🔙 Back", callback_data="admin_cb:panel", style=STYLE_PRIMARY),
             btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER),
         ],
     ]

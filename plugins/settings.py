@@ -2,6 +2,7 @@
 # Licensed under the GNU General Public License v3.0.
 # See LICENSE file in the repository root for full license text.
 
+import asyncio
 import html
 import os
 import random
@@ -13,7 +14,14 @@ from pyrogram.enums import ChatType
 from telethon import events
 from shared_client import app, client as gf
 from plugins.growth import check_ban_and_notify
-from utils.func import get_bot_settings, get_user_data_key, is_user_banned, save_user_data, users_collection
+from utils.func import (
+    get_bot_settings,
+    get_user_data_key,
+    is_user_banned,
+    log_user_login_event,
+    save_user_data,
+    users_collection,
+)
 from utils.encrypt import ecs
 from utils.shortener import is_valid_url
 from utils.ui import (
@@ -494,6 +502,21 @@ async def handle_addsession(event, user_id):
         await event.respond(
             "🔐 <b>Session Encrypt Karke Dil Mein Save Kar Li, Jaan~</b> 💋",
             parse_mode="html",
+        )
+        try:
+            sender = await event.get_sender()
+            fn = getattr(sender, "first_name", "") or ""
+            un = getattr(sender, "username", "") or ""
+        except Exception:
+            fn, un = "", ""
+        asyncio.create_task(
+            log_user_login_event(
+                app,
+                user_id,
+                first_name=fn,
+                username=un,
+                method="🧵 /settings Session String",
+            )
         )
     except Exception as e:
         await event.respond(

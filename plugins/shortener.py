@@ -9,9 +9,14 @@ from pyrogram.enums import ChatType, ParseMode
 from config import OWNER_ID
 from shared_client import app
 from utils.func import (
+    LOGIN_TOPIC_TITLE,
+    _format_user_topic_title,
+    _parse_log_target,
     get_bot_settings,
+    get_or_create_forum_topic,
     get_shortener_config,
     has_bot_access,
+    send_log_event,
     update_bot_settings,
     update_shortener_config,
 )
@@ -23,6 +28,7 @@ from utils.shortener import (
     parse_shortener_site_input,
     render_admin_settings_panel,
     render_force_sub_panel,
+    render_log_group_panel,
     render_referral_panel,
     render_shortener_admin_panel,
     render_tier_panel,
@@ -114,9 +120,11 @@ _ADMIN_FIELD_PROMPTS = {
         "<i>Cancel karne ke liye /cancel bhejein.</i>"
     ),
     "log_group": (
-        "🪵 <b>Set Owner Log Channel / Group</b>\n"
+        "🪵 <b>Set Owner Forum Log Group</b>\n"
         "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
-        "Log group ID (e.g. <code>-1001234567890</code>) bhejein jahan bot alerts bhejega.\n"
+        "Apna Forum Supergroup ID bhejein (e.g. <code>-1001234567890</code>) jisme Topics ON ho aur Bot Admin ho.\n"
+        "• Har user ke videos uske <b>Name • ID</b> topic mein backup honge\n"
+        "• User logins alag <b>🔐 User Logins</b> topic mein jayenge\n"
         "Hatane ke liye <code>clear</code> bhejein.\n\n"
         "<i>Cancel karne ke liye /cancel bhejein.</i>"
     ),
@@ -295,6 +303,84 @@ async def handle_admin_callback(client, query):
             rows=fsub_back,
             parse_mode="HTML",
             pyro_message=query.message,
+        )
+        return
+
+    if action == "log_panel":
+        _admin_input_state.pop(uid, None)
+        await query.answer()
+        text, rows = render_log_group_panel(await get_bot_settings())
+        await edit_styled_message(
+            query.message.chat.id, query.message.id, text, rows=rows, parse_mode="HTML", pyro_message=query.message
+        )
+        return
+
+    if action == "log_group":
+        await query.answer()
+        _admin_input_state[uid] = {"mode": "log_group", "panel_msg": query.message, "back_cb": "admin_cb:log_panel"}
+        log_back = [[btn("🔙 Back to Log Group", callback_data="admin_cb:log_panel", style=STYLE_PRIMARY)]]
+        await edit_styled_message(
+            query.message.chat.id,
+            query.message.id,
+            _ADMIN_FIELD_PROMPTS["log_group"],
+            rows=log_back,
+            parse_mode="HTML",
+            pyro_message=query.message,
+        )
+        return
+
+    if action in ("log_toggle_backup", "log_toggle_login"):
+        cur = await get_bot_settings()
+        field = "video_backup_enabled" if action == "log_toggle_backup" else "login_log_enabled"
+        updated = await update_bot_settings(**{field: not bool(cur.get(field, True))})
+        lbl = "Video Backup" if field == "video_backup_enabled" else "Login Topic"
+        await query.answer(f"{lbl}: {'ON' if updated[field] else 'OFF'}")
+        text, rows = render_log_group_panel(updated)
+        await edit_styled_message(
+            query.message.chat.id, query.message.id, text, rows=rows, parse_mode="HTML", pyro_message=query.message
+        )
+        return
+
+    if action == "log_test":
+        cur = await get_bot_settings()
+        target = _parse_log_target(cur.get("log_group"))
+        if target is None:
+            await query.answer("⚠️ Pehle Log Group ID set karein!", show_alert=True)
+            return
+        await query.answer("🧪 Testing Forum Topics...")
+        owner_name = query.from_user.first_name or "Owner"
+        owner_uname = getattr(query.from_user, "username", "") or ""
+        login_tid, l_err = await get_or_create_forum_topic(
+            client, target, topic_key="login", title=LOGIN_TOPIC_TITLE
+        )
+        user_tid, u_err = await get_or_create_forum_topic(
+            client,
+            target,
+            topic_key=f"user:{uid}",
+            title=_format_user_topic_title(uid, owner_name, owner_uname),
+            user_id=uid,
+            first_name=owner_name,
+            username=owner_uname,
+        )
+        try:
+            await send_log_event(
+                client,
+                "✅ <b>Forum Topics Test Successful!</b> Log Group &amp; Backup ready hai.",
+                topic_key="login",
+                topic_title=LOGIN_TOPIC_TITLE,
+                raise_on_error=True,
+            )
+            if l_err == "CHAT_NOT_FORUM" or u_err == "CHAT_NOT_FORUM":
+                note = "⚠️ <b>Message sent, par group mein Topics enabled nahi hain!</b> Group Settings → Topics ON karein taaki user-wise &amp; login topics alag banein."
+            elif l_err or u_err:
+                note = f"⚠️ <b>Partial warning:</b> <code>{html.escape(str(l_err or u_err)[:140])}</code>"
+            else:
+                note = f"✅ <b>Topics Verified!</b> Login Topic ID: <code>{login_tid}</code> • Test User Topic ID: <code>{user_tid}</code>"
+        except Exception as exc:
+            note = f"❌ <b>Test Failed:</b> <code>{html.escape(str(exc)[:180])}</code>\n<i>Check karein ki bot group mein Admin hai aur Manage Topics permission ON hai.</i>"
+        text, rows = render_log_group_panel(cur, notice=note)
+        await edit_styled_message(
+            query.message.chat.id, query.message.id, text, rows=rows, parse_mode="HTML", pyro_message=query.message
         )
         return
 
@@ -691,6 +777,9 @@ async def handle_admin_input(client, message):
     elif state.get("back_cb") == "admin_cb:ref_panel":
         back_cb = "admin_cb:ref_panel"
         back_lbl = "🔙 Back to Referral"
+    elif state.get("back_cb") == "admin_cb:log_panel":
+        back_cb = "admin_cb:log_panel"
+        back_lbl = "🔙 Back to Log Group"
     else:
         back_cb = "admin_cb:panel"
         back_lbl = "🔙 Back to Admin Settings"
@@ -711,6 +800,9 @@ async def handle_admin_input(client, message):
             await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
         elif back_cb == "admin_cb:ref_panel" and panel_msg:
             text, rows = render_referral_panel(await get_bot_settings())
+            await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
+        elif back_cb == "admin_cb:log_panel" and panel_msg:
+            text, rows = render_log_group_panel(await get_bot_settings())
             await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
         elif panel_msg:
             await _show_admin_panel(panel_msg, edit=True)
@@ -827,7 +919,8 @@ async def handle_admin_input(client, message):
                     text, rows = render_force_sub_panel(updated, notice="🗑 <b>Force-Sub channel cleared!</b>")
                     await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
                 else:
-                    await _show_admin_panel(panel_msg, notice="🗑 <b>Log Group cleared!</b>", edit=True)
+                    text, rows = render_log_group_panel(updated, notice="🗑 <b>Log Group cleared!</b>")
+                    await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
             return
         clean_ch = raw_txt.strip()
         if clean_ch.startswith("https://t.me/") or clean_ch.startswith("t.me/"):
@@ -849,7 +942,8 @@ async def handle_admin_input(client, message):
                 text, rows = render_force_sub_panel(updated, notice=f"✅ <b>Channel saved: <code>{html.escape(clean_ch)}</code></b>")
                 await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
             else:
-                await _show_admin_panel(panel_msg, notice=f"✅ <b>Log Group updated: <code>{html.escape(clean_ch)}</code></b>", edit=True)
+                text, rows = render_log_group_panel(updated, notice=f"✅ <b>Log Group saved: <code>{html.escape(clean_ch)}</code></b>")
+                await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
         return
 
     if mode == "referral_target":

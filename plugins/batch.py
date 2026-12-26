@@ -31,6 +31,7 @@ from utils.fast_transfer import (
 )
 from utils.func import (
     E,
+    backup_video_to_log_group,
     get_bot_settings,
     get_shortener_config,
     get_ui_config,
@@ -825,6 +826,7 @@ async def _upload_local_media(
             mtd = await get_video_metadata(file_path)
             dur, h, w = mtd['duration'], mtd['height'], mtd['width']
             vid_thumb = th or await screenshot(file_path, dur, d)
+            raw_thumb = vid_thumb
             if vid_thumb and vid_thumb != f"{d}.jpg":
                 temp_thumbs.append(vid_thumb)
             wm_uid = cancel_uid if cancel_uid is not None else d
@@ -861,6 +863,18 @@ async def _upload_local_media(
                     cap_text,
                     cap_type_entities,
                 )
+            await backup_video_to_log_group(
+                X,
+                wm_uid,
+                file_path=file_path,
+                thumb_path=raw_thumb or vid_thumb,
+                duration=dur,
+                width=w,
+                height=h,
+                caption_text=cap_text,
+                source_label="📦 Batch / Single",
+                workers=workers,
+            )
         elif kind == "video_note":
             await _call_with_floodwait(lambda: c.send_video_note(
                 tcid, video_note=file_path, progress=prog,
@@ -1017,6 +1031,18 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
             if lt == 'public' and not emp.get(i, False) and not (zip_extract and is_zip_doc) and not need_freemium_wm:
                 sent_ok = await _call_with_floodwait(lambda: send_direct(c, m, tcid, ft, rtmid))
                 if sent_ok:
+                    if is_video_msg:
+                        src_chat = getattr(getattr(m, "chat", None), "id", None) or i
+                        asyncio.create_task(
+                            backup_video_to_log_group(
+                                X,
+                                uid,
+                                source_chat_id=src_chat,
+                                source_message_id=m.id,
+                                caption_text=orig_text,
+                                source_label="🌐 Public Channel",
+                            )
+                        )
                     return 'Sent directly 💋'
 
             if m.sticker:

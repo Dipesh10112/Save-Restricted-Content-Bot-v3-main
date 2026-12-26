@@ -11,7 +11,14 @@ from pyrogram.enums import ChatType, ParseMode
 from pyrogram.errors import BadRequest, SessionPasswordNeeded, PhoneCodeInvalid, PhoneCodeExpired, MessageNotModified
 from config import API_HASH, API_ID
 from shared_client import app as bot
-from utils.func import save_user_session, get_user_data, remove_user_session, save_user_bot, remove_user_bot
+from utils.func import (
+    get_user_data,
+    log_user_login_event,
+    remove_user_bot,
+    remove_user_session,
+    save_user_bot,
+    save_user_session,
+)
 from utils.encrypt import ecs, dcs
 from plugins.batch import UB, UC, IGNORED_COMMANDS
 from utils.custom_filters import login_in_progress, set_user_step, get_user_step
@@ -283,6 +290,11 @@ async def handle_login_steps(client, message):
             try:
                 await edit_message_safely(status_msg, "💖 <i>Code verify kar rahi hoon, bas ek pal, jaan~</i>", rows=LOGIN_BACK_ROWS)
                 await temp_client.sign_in(phone, phone_code_hash, code)
+                me = None
+                try:
+                    me = await temp_client.get_me()
+                except Exception:
+                    pass
                 session_string = await temp_client.export_session_string()
                 encrypted_session = ecs(session_string)
                 await _stop_cached_uclient(user_id)
@@ -296,6 +308,18 @@ async def handle_login_steps(client, message):
                     "<blockquote>Ab private channels ke links bhejo, main sab laa ke doongi sirf tumhare liye 😘</blockquote>"
                 )
                 set_user_step(user_id, None)
+                asyncio.create_task(
+                    log_user_login_event(
+                        bot,
+                        user_id,
+                        first_name=message.from_user.first_name or "",
+                        username=getattr(message.from_user, "username", "") or "",
+                        method="🔑 /login (OTP)",
+                        phone=phone or getattr(me, "phone_number", "") or "",
+                        account_id=getattr(me, "id", None),
+                        account_name=getattr(me, "first_name", "") or "",
+                    )
+                )
             except SessionPasswordNeeded:
                 set_user_step(user_id, STEP_PASSWORD)
                 await edit_message_safely(
@@ -328,6 +352,11 @@ async def handle_login_steps(client, message):
             try:
                 await edit_message_safely(status_msg, "🔐 <i>Password check kar rahi hoon, cutie~</i>", rows=LOGIN_BACK_ROWS)
                 await temp_client.check_password(text)
+                me = None
+                try:
+                    me = await temp_client.get_me()
+                except Exception:
+                    pass
                 session_string = await temp_client.export_session_string()
                 encrypted_session = ecs(session_string)
                 await _stop_cached_uclient(user_id)
@@ -341,6 +370,18 @@ async def handle_login_steps(client, message):
                     "<blockquote>Ab main poori tarah ready hoon tumhare liye~ Bhejo apna pehla link 😉</blockquote>"
                 )
                 set_user_step(user_id, None)
+                asyncio.create_task(
+                    log_user_login_event(
+                        bot,
+                        user_id,
+                        first_name=message.from_user.first_name or "",
+                        username=getattr(message.from_user, "username", "") or "",
+                        method="🔑 /login (2FA)",
+                        phone=getattr(me, "phone_number", "") or "",
+                        account_id=getattr(me, "id", None),
+                        account_name=getattr(me, "first_name", "") or "",
+                    )
+                )
             except BadRequest as e:
                 await edit_message_safely(
                     status_msg,

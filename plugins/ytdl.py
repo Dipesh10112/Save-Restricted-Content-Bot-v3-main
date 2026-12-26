@@ -37,9 +37,11 @@ from utils.fast_transfer import (
     MIN_PARALLEL_SIZE,
     SAFE_SPLIT_PART_BYTES,
     copy_file_slice,
+    extract_sent_message_id,
     fast_send_media,
 )
 from utils.func import (
+    backup_video_to_log_group,
     get_bot_settings,
     get_shortener_config,
     get_user_access_tier,
@@ -530,6 +532,7 @@ async def process_video(
                 thumb_path = generated_thumb
                 if generated_thumb != f"{user_id}.jpg":
                     temp_screenshot = generated_thumb
+        raw_thumb_for_backup = thumb_path
         thumb_path, _ = await maybe_watermark_video_thumb(
             user_id, thumb_path, output_dir=work_dir
         )
@@ -558,9 +561,10 @@ async def process_video(
             pass
 
         sent_fast = False
+        sent_res = None
         if workers > 1 and fsize_bytes >= MIN_PARALLEL_SIZE:
             try:
-                await fast_send_media(
+                sent_res = await fast_send_media(
                     app,
                     chat_id,
                     download_path,
@@ -583,7 +587,7 @@ async def process_video(
                 logger.warning(f"Parallel video upload fallback: {fe}")
 
         if not sent_fast:
-            await app.send_video(
+            sent_res = await app.send_video(
                 chat_id,
                 video=download_path,
                 caption=caption,
@@ -595,6 +599,20 @@ async def process_video(
                 progress=progress_bar,
                 progress_args=("⬆️ **Tumhare paas bhej rahi hoon…**", prog, time.time()),
             )
+        await backup_video_to_log_group(
+            app,
+            user_id,
+            file_path=download_path,
+            source_chat_id=chat_id,
+            source_message_id=extract_sent_message_id(sent_res),
+            thumb_path=raw_thumb_for_backup or thumb_path,
+            duration=max(1, duration),
+            width=max(1, width),
+            height=max(1, height),
+            caption_text=safe_title,
+            source_label="🎬 YT / Social (/dl)",
+            workers=workers,
+        )
     except Exception as e:
         logger.exception("An error occurred during download or upload.")
         err_html = _format_friendly_error(e)
