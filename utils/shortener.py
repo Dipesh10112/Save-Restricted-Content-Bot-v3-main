@@ -357,6 +357,8 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
     free_lim = settings.get("freemium_limit", 0)
     free_delay = settings.get("freemium_delay", 10.0)
     free_fast = "⚡ ON" if settings.get("freemium_fast") else "OFF"
+    free_wm_on = bool(settings.get("freemium_watermark_enabled") and settings.get("freemium_watermark_text"))
+    free_wm_badge = f"💧 {html.escape(settings['freemium_watermark_text'][:20])}" if free_wm_on else "OFF"
     prem_lim = settings.get("premium_limit", 500)
     prem_delay = settings.get("premium_delay", 0.5)
     prem_fast = "⚡ ON" if settings.get("premium_fast", True) else "OFF"
@@ -389,7 +391,7 @@ def render_admin_settings_panel(settings: dict, shortener_cfg: dict, notice: str
         f"🍪 <b>YT Cookies:</b> {'🟢 Set' if yt_cookies_set else '⚪ Not Set'}  •  "
         f"📸 <b>Insta Cookies:</b> {'🟢 Set' if insta_cookies_set else '⚪ Not Set'}"
         f"</blockquote>\n\n"
-        f"🆓 <b>Freemium:</b> Limit <code>{free_lim}</code> • Delay <code>{free_delay:g}s</code> • Fast: <code>{free_fast}</code>\n"
+        f"🆓 <b>Freemium:</b> Limit <code>{free_lim}</code> • Delay <code>{free_delay:g}s</code> • Fast: <code>{free_fast}</code> • WM: <code>{free_wm_badge}</code>\n"
         f"💎 <b>Premium:</b> Limit <code>{prem_lim}</code> • Delay <code>{prem_delay:g}s</code> • Fast: <code>{prem_fast}</code>\n\n"
         f"<i>Niche colored buttons se direct update karein:</i>"
     )
@@ -507,6 +509,15 @@ def render_tier_panel(settings: dict, tier: str, notice: str = "") -> tuple[str,
     fast = bool(settings.get(f"{tier}_fast", is_prem))
     workers = settings.get(f"{tier}_workers", 8 if is_prem else 1)
     ytdl = bool(settings.get(f"{tier}_ytdl", True))
+    wm_on = bool(settings.get("freemium_watermark_enabled", False))
+    wm_txt = str(settings.get("freemium_watermark_text") or "").strip()
+
+    wm_line = ""
+    if not is_prem:
+        wm_status = f"🟢 ON (<code>{html.escape(wm_txt)}</code>)" if (wm_on and wm_txt) else (
+            f"🔴 OFF (<code>{html.escape(wm_txt)}</code>)" if wm_txt else "⚪ Not Set"
+        )
+        wm_line = f"\n💧 <b>Preview Watermark:</b> {wm_status}"
 
     prefix = f"{notice}\n\n" if notice else ""
     text = (
@@ -520,6 +531,7 @@ def render_tier_panel(settings: dict, tier: str, notice: str = "") -> tuple[str,
         f"⚡ <b>Parallel Speed:</b> {'🟢 ON' if fast else '🔴 OFF'}\n"
         f"🔀 <b>Workers:</b> <code>{workers}</code> <i>(1–16)</i>\n"
         f"🎬 <b>YT/Insta (/dl &amp; /adl):</b> {'🟢 ON' if ytdl else '🔴 OFF'}"
+        f"{wm_line}"
         f"</blockquote>\n\n"
         f"<i>Live update karne ke liye button dabaye (no redeploy needed):</i>"
     )
@@ -544,11 +556,20 @@ def render_tier_panel(settings: dict, tier: str, notice: str = "") -> tuple[str,
                 style=STYLE_SUCCESS if ytdl else STYLE_DANGER,
             ),
         ],
-        [
-            btn("🔙 Back", callback_data="admin_cb:panel", style=STYLE_PRIMARY),
-            btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER),
-        ],
     ]
+    if not is_prem:
+        rows.append([
+            btn(
+                f"💧 Watermark: {'ON' if wm_on else 'OFF'}",
+                callback_data="tier_cb:freemium:toggle_wm",
+                style=STYLE_SUCCESS if wm_on else STYLE_DANGER,
+            ),
+            btn("✏️ Watermark Text", callback_data="tier_cb:freemium:watermark", style=STYLE_PRIMARY),
+        ])
+    rows.append([
+        btn("🔙 Back", callback_data="admin_cb:panel", style=STYLE_PRIMARY),
+        btn("❌ Close", callback_data="admin_cb:close", style=STYLE_DANGER),
+    ])
     return text, rows
 
 

@@ -38,6 +38,7 @@ from utils.func import (
     get_user_data,
     get_user_data_key,
     get_video_metadata,
+    maybe_watermark_video_thumb,
     process_text_with_rules,
     screenshot,
     thumbnail,
@@ -817,7 +818,7 @@ async def _upload_local_media(
 
     st = time.time()
     up_args = (c, d, p.id, st, step_label, fast_mode)
-    temp_thumb = None
+    temp_thumbs: list[str] = []
 
     try:
         if is_video:
@@ -825,7 +826,11 @@ async def _upload_local_media(
             dur, h, w = mtd['duration'], mtd['height'], mtd['width']
             vid_thumb = th or await screenshot(file_path, dur, d)
             if vid_thumb and vid_thumb != f"{d}.jpg":
-                temp_thumb = vid_thumb
+                temp_thumbs.append(vid_thumb)
+            wm_uid = cancel_uid if cancel_uid is not None else d
+            vid_thumb, is_wm_temp = await maybe_watermark_video_thumb(wm_uid, vid_thumb)
+            if is_wm_temp and vid_thumb:
+                temp_thumbs.append(vid_thumb)
             sent_fast = False
             if use_parallel_up:
                 try:
@@ -953,11 +958,12 @@ async def _upload_local_media(
             pass
         return 'Failed.'
     finally:
-        if temp_thumb and os.path.exists(temp_thumb):
-            try:
-                os.remove(temp_thumb)
-            except Exception:
-                pass
+        for tpath in temp_thumbs:
+            if tpath and os.path.exists(tpath):
+                try:
+                    os.remove(tpath)
+                except Exception:
+                    pass
 
 
 async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: int = 8):
@@ -996,8 +1002,19 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
                     or doc_mime in {"application/zip", "application/x-zip-compressed", "application/x-zip", "multipart/x-zip"}
                 )
             )
+            user_tier = await get_user_access_tier(uid)
+            cur_settings = await get_bot_settings()
+            is_video_msg = bool(
+                m.video or (doc_obj is not None and os.path.splitext(doc_name)[1].lower() in VIDEO_EXTENSIONS)
+            )
+            need_freemium_wm = bool(
+                is_video_msg
+                and user_tier not in ("owner", "premium")
+                and cur_settings.get("freemium_watermark_enabled")
+                and cur_settings.get("freemium_watermark_text")
+            )
 
-            if lt == 'public' and not emp.get(i, False) and not (zip_extract and is_zip_doc):
+            if lt == 'public' and not emp.get(i, False) and not (zip_extract and is_zip_doc) and not need_freemium_wm:
                 sent_ok = await _call_with_floodwait(lambda: send_direct(c, m, tcid, ft, rtmid))
                 if sent_ok:
                     return 'Sent directly 💋'

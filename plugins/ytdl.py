@@ -44,6 +44,7 @@ from utils.func import (
     get_shortener_config,
     get_user_access_tier,
     get_video_metadata,
+    maybe_watermark_video_thumb,
     screenshot,
 )
 from utils.shortener import (
@@ -529,6 +530,9 @@ async def process_video(
                 thumb_path = generated_thumb
                 if generated_thumb != f"{user_id}.jpg":
                     temp_screenshot = generated_thumb
+        thumb_path, _ = await maybe_watermark_video_thumb(
+            user_id, thumb_path, output_dir=work_dir
+        )
 
         fsize_bytes = os.path.getsize(download_path)
         if fsize_bytes > MAX_BOT_FILE_BYTES:

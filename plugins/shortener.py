@@ -394,6 +394,17 @@ async def handle_tier_callback(client, query):
         await _show_tier_panel(query.message, tier)
         return
 
+    if action == "toggle_wm" and tier == "freemium":
+        cur = await get_bot_settings()
+        new_val = not bool(cur.get("freemium_watermark_enabled", False))
+        if new_val and not cur.get("freemium_watermark_text"):
+            await query.answer("⚠️ Pehle Watermark Text set karein!", show_alert=True)
+            return
+        await update_bot_settings(freemium_watermark_enabled=new_val)
+        await query.answer(f"Freemium Watermark: {'ON' if new_val else 'OFF'}")
+        await _show_tier_panel(query.message, tier)
+        return
+
     field_prompts = {
         "limit": (
             f"📥 <b>Set {tier_name} Batch Limit</b>\n"
@@ -416,6 +427,15 @@ async def handle_tier_callback(client, query):
             f"<i>Cancel karne ke liye /cancel bhejein.</i>"
         ),
     }
+    if tier == "freemium":
+        field_prompts["watermark"] = (
+            "💧 <b>Set Freemium Video Preview Watermark</b>\n"
+            "┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+            "Koi bhi text bhejein jo sirf <b>Freemium users</b> ke video thumbnail preview par dikhega "
+            "(max 64 chars, e.g. <code>@YourChannel</code> ya <code>FREE PREVIEW</code>).\n"
+            "Hatane ke liye <code>clear</code> bhejein.\n\n"
+            "<i>Cancel karne ke liye /cancel bhejein.</i>"
+        )
     if action in field_prompts:
         await query.answer()
         _admin_input_state[uid] = {"mode": f"{tier}_{action}", "tier": tier, "panel_msg": query.message}
@@ -694,6 +714,36 @@ async def handle_admin_input(client, message):
             await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
         elif panel_msg:
             await _show_admin_panel(panel_msg, edit=True)
+        return
+
+    # --- Tier Watermark Text (Freemium-only) ---
+    if mode == "freemium_watermark":
+        if raw_txt.lower() in ("clear", "none", "off", "remove"):
+            await update_bot_settings(freemium_watermark_enabled=False, freemium_watermark_text="")
+            if panel_msg:
+                await _show_tier_panel(
+                    panel_msg, "freemium", notice="🗑 <b>Freemium preview watermark cleared &amp; turned OFF!</b>"
+                )
+            return
+        clean_wm = " ".join(raw_txt.split())[:64]
+        if not clean_wm:
+            if panel_msg:
+                await edit_styled_message(
+                    panel_msg.chat.id,
+                    panel_msg.id,
+                    "❌ <b>Koi valid text bhejein (max 64 chars)!</b>",
+                    rows=back_rows,
+                    parse_mode="HTML",
+                    pyro_message=panel_msg,
+                )
+            return
+        await update_bot_settings(freemium_watermark_text=clean_wm, freemium_watermark_enabled=True)
+        if panel_msg:
+            await _show_tier_panel(
+                panel_msg,
+                "freemium",
+                notice=f"✅ <b>Freemium Preview Watermark ON:</b> <code>{html.escape(clean_wm)}</code>",
+            )
         return
 
     # --- Tier Numeric Controls (delay / workers / limit) ---

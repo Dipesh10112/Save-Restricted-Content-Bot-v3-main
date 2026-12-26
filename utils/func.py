@@ -5,15 +5,17 @@
 import concurrent.futures
 import html
 import random
+import secrets
+import tempfile
 import time
 import os
 import re
-import secrets
-import uuid
 import cv2
 import logging
 import asyncio
 from datetime import datetime, timedelta, timezone
+from PIL import Image, ImageDraw, ImageFont
+import uuid
 from motor.motor_asyncio import AsyncIOMotorClient
 from config import MONGO_DB as MONGO_URI, DB_NAME, OWNER_ID
 
@@ -541,6 +543,142 @@ async def get_premium_details(user_id):
         return None
 
 
+# ─── FREEMIUM VIDEO PREVIEW WATERMARK ───────────────────────────────────────────
+_WATERMARK_FONT_PATHS = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "C:\\Windows\\Fonts\\arialbd.ttf",
+    "C:\\Windows\\Fonts\\segoeui.ttf",
+    "DejaVuSans-Bold.ttf",
+    "arialbd.ttf",
+)
+
+
+def _load_watermark_font(size: int):
+    for fp in _WATERMARK_FONT_PATHS:
+        try:
+            if os.path.isfile(fp) or not os.path.isabs(fp):
+                return ImageFont.truetype(fp, size=size)
+        except Exception:
+            continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def render_watermark_thumb(
+    thumb_path: str | None,
+    watermark_text: str,
+    *,
+    output_dir: str | None = None,
+) -> str | None:
+    """Burn a crisp badge watermark onto a fresh JPEG copy of thumb_path (or dark card if None)."""
+    clean_text = " ".join(str(watermark_text or "").split())[:64]
+    if not clean_text:
+        return thumb_path
+
+    try:
+        if thumb_path and os.path.isfile(thumb_path):
+            with Image.open(thumb_path) as src:
+                img = src.convert("RGBA")
+        else:
+            img = Image.new("RGBA", (480, 270), (20, 10, 28, 255))
+
+        # Keep canvas between 360px and 640px so watermark stays sharp and Telegram thumbnail <= 200 KB
+        w, h = img.size
+        longest = max(w, h)
+        if longest < 360 and longest > 0:
+            scale = 360.0 / longest
+            img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+        elif longest > 640:
+            img.thumbnail((640, 640), Image.Resampling.LANCZOS)
+        w, h = img.size
+
+        font_size = max(14, min(36, int(h * 0.085)))
+        font = _load_watermark_font(font_size)
+        probe_draw = ImageDraw.Draw(img)
+        while font_size > 11:
+            bbox = probe_draw.textbbox((0, 0), clean_text, font=font)
+            tw = bbox[2] - bbox[0]
+            if tw <= int(w * 0.80):
+                break
+            font_size -= 2
+            font = _load_watermark_font(font_size)
+
+        bbox = probe_draw.textbbox((0, 0), clean_text, font=font)
+        tw = max(1, bbox[2] - bbox[0])
+        th = max(1, bbox[3] - bbox[1])
+        pad_x = max(10, font_size // 2)
+        pad_y = max(6, font_size // 3)
+        margin = max(8, min(w, h) // 24)
+        pill_w = tw + pad_x * 2
+        pill_h = th + pad_y * 2
+
+        if thumb_path and os.path.isfile(thumb_path):
+            box_x1 = max(margin, w - margin - pill_w)
+            box_y1 = max(margin, h - margin - pill_h)
+        else:
+            box_x1 = max(0, (w - pill_w) // 2)
+            box_y1 = max(0, (h - pill_h) // 2)
+        box_x2 = min(w - 2, box_x1 + pill_w)
+        box_y2 = min(h - 2, box_y1 + pill_h)
+
+        overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        radius = max(6, pill_h // 3)
+        draw.rounded_rectangle(
+            [(box_x1, box_y1), (box_x2, box_y2)],
+            radius=radius,
+            fill=(18, 10, 28, 195),
+            outline=(244, 63, 94, 225),
+            width=max(1, font_size // 12),
+        )
+        tx = box_x1 + pad_x - bbox[0]
+        ty = box_y1 + pad_y - bbox[1]
+        draw.text((tx + 1, ty + 1), clean_text, font=font, fill=(0, 0, 0, 180))
+        draw.text((tx, ty), clean_text, font=font, fill=(255, 255, 255, 245))
+
+        composed = Image.alpha_composite(img, overlay).convert("RGB")
+        target_dir = output_dir or tempfile.gettempdir()
+        os.makedirs(target_dir, exist_ok=True)
+        out_path = os.path.join(target_dir, f"wm_{uuid.uuid4().hex[:10]}.jpg")
+        for q in (88, 76, 64):
+            composed.save(out_path, format="JPEG", quality=q, optimize=True)
+            if os.path.getsize(out_path) <= 195 * 1024:
+                break
+        return out_path
+    except Exception as e:
+        logger.warning(f"Failed rendering preview watermark: {e}")
+        return thumb_path
+
+
+async def maybe_watermark_video_thumb(
+    user_id,
+    thumb_path: str | None,
+    *,
+    output_dir: str | None = None,
+    tier: str | None = None,
+) -> tuple[str | None, bool]:
+    """Apply configured video preview watermark strictly for Freemium users. Returns (path, is_temp)."""
+    eff_tier = tier or await get_user_access_tier(user_id)
+    if eff_tier in ("owner", "premium"):
+        return thumb_path, False
+    settings = await get_bot_settings()
+    if not settings.get("freemium_watermark_enabled"):
+        return thumb_path, False
+    wm_text = str(settings.get("freemium_watermark_text") or "").strip()
+    if not wm_text:
+        return thumb_path, False
+
+    out_path = await asyncio.to_thread(
+        render_watermark_thumb, thumb_path, wm_text, output_dir=output_dir
+    )
+    if out_path and out_path != thumb_path:
+        return out_path, True
+    return thumb_path, False
+
+
 # ─── LIVE BOT SETTINGS (ADMIN PANEL) & URL SHORTENER CONFIG ─────────────────────
 _bot_settings_cache: dict | None = None
 _shortener_config_cache: dict | None = None
@@ -597,6 +735,8 @@ async def get_bot_settings(force_refresh: bool = False) -> dict:
         "freemium_fast": _safe_bool(d.get("freemium_fast"), False),
         "freemium_workers": max(1, min(16, _safe_int(d.get("freemium_workers"), 1))),
         "freemium_ytdl": _safe_bool(d.get("freemium_ytdl"), True),
+        "freemium_watermark_enabled": _safe_bool(d.get("freemium_watermark_enabled"), False),
+        "freemium_watermark_text": str(d.get("freemium_watermark_text") or "").strip()[:64],
         # Premium (owner-added / owner) controls
         "premium_limit": max(1, _safe_int(d.get("premium_limit"), 500)),
         "premium_delay": max(0.0, min(300.0, _safe_float(d.get("premium_delay"), 0.5))),
@@ -618,6 +758,8 @@ async def update_bot_settings(**fields) -> dict:
     ):
         if key in fields and fields[key] is not None:
             updates[key] = str(fields[key]).strip()
+    if "freemium_watermark_text" in fields and fields["freemium_watermark_text"] is not None:
+        updates["freemium_watermark_text"] = " ".join(str(fields["freemium_watermark_text"]).split())[:64]
     if "freemium_limit" in fields and fields["freemium_limit"] is not None:
         updates["freemium_limit"] = max(0, int(fields["freemium_limit"]))
     if "premium_limit" in fields and fields["premium_limit"] is not None:
@@ -634,7 +776,7 @@ async def update_bot_settings(**fields) -> dict:
             updates["freemium_workers"] = max(1, min(16, int(fields[key])))
     for key in (
         "freemium_fast", "premium_fast", "freemium_ytdl", "premium_ytdl",
-        "force_sub_enabled", "referral_enabled",
+        "freemium_watermark_enabled", "force_sub_enabled", "referral_enabled",
     ):
         if key in fields and fields[key] is not None:
             updates[key] = bool(fields[key])
