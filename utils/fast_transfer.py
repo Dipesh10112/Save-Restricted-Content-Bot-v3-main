@@ -10,9 +10,11 @@ import time
 from typing import Callable
 
 from pyrogram import raw
+from pyrogram.enums import ParseMode
 from pyrogram.errors import FloodWait
 from pyrogram.file_id import FileId, FileType
 from pyrogram.session import Auth, Session
+from pyrogram.types import MessageEntity
 
 _MEDIA_ATTRS = (
     "document",
@@ -506,11 +508,203 @@ async def fast_upload_file(
         await _release_media_sessions(client, dc_id, sessions, healthy=transfer_ok)
 
 
+def _utf16_len(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _truncate_utf16(text: str, max_u16: int = 1020) -> str:
+    """Truncate text at a Unicode codepoint boundary so UTF-16 code-unit length <= max_u16."""
+    if not text or _utf16_len(text) <= max_u16:
+        return text
+    limit = max(0, max_u16 - 3)
+    out: list[str] = []
+    used = 0
+    for ch in text:
+        step = 2 if ord(ch) > 0xFFFF else 1
+        if used + step > limit:
+            break
+        out.append(ch)
+        used += step
+    return "".join(out).rstrip() + ("..." if limit > 0 else "")
+
+
+def _utf16_char_map(text: str) -> tuple[list[int], dict[int, int]]:
+    """Return sorted valid UTF-16 boundaries and u16_offset -> py_index mapping."""
+    u16_to_py: dict[int, int] = {0: 0}
+    u16 = 0
+    for idx, ch in enumerate(text):
+        u16 += 2 if ord(ch) > 0xFFFF else 1
+        u16_to_py[u16] = idx + 1
+    return sorted(u16_to_py.keys()), u16_to_py
+
+
+def _snap_boundary(bounds: list[int], target: int, *, forward: bool) -> int:
+    if not bounds:
+        return 0
+    if target <= bounds[0]:
+        return bounds[0]
+    if target >= bounds[-1]:
+        return bounds[-1]
+    if target in bounds:
+        return target
+    if forward:
+        for b in bounds:
+            if b >= target:
+                return b
+        return bounds[-1]
+    prev = bounds[0]
+    for b in bounds:
+        if b > target:
+            return prev
+        prev = b
+    return prev
+
+
+def sanitize_caption_entities(
+    text: str,
+    raw_entities: list | None,
+    *,
+    max_u16: int = 1020,
+) -> tuple[str, list | None]:
+    """Normalize text & clamp/align entities in UTF-16 units so Telegram never raises ENTITY_BOUNDS_INVALID."""
+    if not text:
+        return "", None
+
+    lstrip_chars = len(text) - len(text.lstrip())
+    lstrip_u16 = _utf16_len(text[:lstrip_chars]) if lstrip_chars else 0
+    stripped = text.strip()
+    if not stripped:
+        return "", None
+
+    clean_text = _truncate_utf16(stripped, max_u16=max_u16)
+    was_truncated = len(clean_text) < len(stripped)
+    valid_content_u16 = _utf16_len(clean_text[:-3]) if (was_truncated and clean_text.endswith("...")) else _utf16_len(clean_text)
+    if not raw_entities:
+        return clean_text, None
+
+    bounds, u16_to_py = _utf16_char_map(clean_text)
+    clean_total_u16 = bounds[-1]
+    safe_end_cap = min(clean_total_u16, valid_content_u16 if was_truncated else clean_total_u16)
+    valid_entities: list = []
+
+    for ent in raw_entities:
+        try:
+            raw_off = int(getattr(ent, "offset", 0)) - lstrip_u16
+            raw_len = int(getattr(ent, "length", 0))
+        except (TypeError, ValueError):
+            continue
+        raw_end = raw_off + raw_len
+        s_u16 = max(0, raw_off)
+        e_u16 = min(safe_end_cap, raw_end)
+        if e_u16 <= s_u16:
+            continue
+
+        s_u16 = _snap_boundary(bounds, s_u16, forward=True)
+        e_u16 = _snap_boundary(bounds, e_u16, forward=False)
+        if e_u16 <= s_u16:
+            continue
+
+        # Trim leading/trailing whitespace inside entity bounds to prevent server-side bounds rejection
+        s_py = u16_to_py[s_u16]
+        e_py = u16_to_py[e_u16]
+        slice_str = clean_text[s_py:e_py]
+        if not slice_str.strip():
+            continue
+        lead_ws = len(slice_str) - len(slice_str.lstrip())
+        trail_ws = len(slice_str) - len(slice_str.rstrip())
+        if lead_ws:
+            s_u16 += _utf16_len(slice_str[:lead_ws])
+        if trail_ws:
+            e_u16 -= _utf16_len(slice_str[len(slice_str) - trail_ws:])
+        if e_u16 <= s_u16 or s_u16 not in u16_to_py or e_u16 not in u16_to_py:
+            continue
+
+        if isinstance(ent, raw.types.MessageEntityTextUrl) and not getattr(ent, "url", None):
+            continue
+        if isinstance(ent, raw.types.MessageEntityCustomEmoji) and not getattr(ent, "document_id", None):
+            continue
+
+        ent.offset = s_u16
+        ent.length = e_u16 - s_u16
+        valid_entities.append(ent)
+
+    valid_entities.sort(key=lambda x: (x.offset, -x.length))
+    return clean_text, (valid_entities or None)
+
+
+def raw_to_type_entities(client, raw_entities: list | None) -> list | None:
+    """Convert raw MessageEntity list to high-level pyrogram.types.MessageEntity list safely."""
+    if not raw_entities:
+        return None
+    converted: list = []
+    for ent in raw_entities:
+        try:
+            if isinstance(ent, raw.types.InputMessageEntityMentionName):
+                # Without resolved User object, MessageEntity.write() would fail
+                continue
+            parsed = MessageEntity._parse(client, ent, {})
+            if parsed is not None:
+                converted.append(parsed)
+        except Exception:
+            continue
+    return converted or None
+
+
+async def prepare_caption_payload(
+    client,
+    caption,
+    *,
+    max_u16: int = 1020,
+) -> tuple[str, list | None, list | None]:
+    """Parse string or multi-section caption into Telegram-safe (text, type_entities, raw_entities)."""
+    if not caption:
+        return "", None, None
+
+    if isinstance(caption, dict) and "sections" in caption:
+        combined_parts: list[str] = []
+        combined_raw: list = []
+        offset_u16 = 0
+        for sec_text, sec_mode in caption.get("sections") or []:
+            if not sec_text:
+                continue
+            try:
+                parsed = await client.parser.parse(sec_text, sec_mode)
+            except Exception:
+                parsed = {"message": str(sec_text), "entities": None}
+            msg_part = parsed.get("message") or ""
+            if not msg_part:
+                continue
+            if combined_parts:
+                sep = "\n\n"
+                combined_parts.append(sep)
+                offset_u16 += _utf16_len(sep)
+            combined_parts.append(msg_part)
+            for ent in parsed.get("entities") or []:
+                ent.offset = int(getattr(ent, "offset", 0)) + offset_u16
+                combined_raw.append(ent)
+            offset_u16 += _utf16_len(msg_part)
+        full_msg = "".join(combined_parts)
+        clean_text, clean_raw = sanitize_caption_entities(full_msg, combined_raw, max_u16=max_u16)
+        return clean_text, raw_to_type_entities(client, clean_raw), clean_raw
+
+    cap_str = str(caption)
+    try:
+        parsed = await client.parser.parse(cap_str)
+    except Exception:
+        parsed = {"message": cap_str, "entities": None}
+    clean_text, clean_raw = sanitize_caption_entities(
+        parsed.get("message") or "",
+        parsed.get("entities"),
+        max_u16=max_u16,
+    )
+    return clean_text, raw_to_type_entities(client, clean_raw), clean_raw
+
+
 async def fast_send_media(
     client,
     chat_id: int,
     file_path: str,
-    caption: str | None = None,
+    caption=None,
     thumb: str | None = None,
     attributes: list | None = None,
     mime_type: str | None = None,
@@ -519,13 +713,17 @@ async def fast_send_media(
     progress_args: tuple = (),
     workers: int = 8,
     force_document: bool = False,
+    prepared_caption: tuple[str, list | None] | None = None,
 ):
     """Upload via parallel sessions and send using raw SendMedia."""
     input_file = await fast_upload_file(
         client, file_path, progress=progress, progress_args=progress_args, workers=workers
     )
     peer = await client.resolve_peer(chat_id)
-    parsed = await client.parser.parse(caption) if caption else {"message": "", "entities": None}
+    if prepared_caption is not None:
+        cap_text, cap_raw_entities = prepared_caption
+    else:
+        cap_text, _type_ents, cap_raw_entities = await prepare_caption_payload(client, caption)
     guessed_mime = mime_type or mimetypes.guess_type(file_path)[0] or "application/octet-stream"
     thumb_input = await client.save_file(thumb) if (thumb and os.path.exists(thumb)) else None
 
@@ -545,13 +743,31 @@ async def fast_send_media(
         if reply_to_message_id
         else None
     )
-    return await client.invoke(
-        raw.functions.messages.SendMedia(
-            peer=peer,
-            media=media,
-            message=parsed.get("message") or "",
-            entities=parsed.get("entities"),
-            random_id=client.rnd_id(),
-            reply_to=reply_to,
+    try:
+        return await client.invoke(
+            raw.functions.messages.SendMedia(
+                peer=peer,
+                media=media,
+                message=cap_text,
+                entities=cap_raw_entities,
+                random_id=client.rnd_id(),
+                reply_to=reply_to,
+            )
         )
-    )
+    except Exception as send_err:
+        err_up = str(send_err).upper()
+        if cap_raw_entities and (
+            "ENTITY_BOUNDS_INVALID" in err_up or "MEDIA_CAPTION_TOO_LONG" in err_up
+        ):
+            safe_plain = _truncate_utf16(cap_text, max_u16=950)
+            return await client.invoke(
+                raw.functions.messages.SendMedia(
+                    peer=peer,
+                    media=media,
+                    message=safe_plain,
+                    entities=None,
+                    random_id=client.rnd_id(),
+                    reply_to=reply_to,
+                )
+            )
+        raise

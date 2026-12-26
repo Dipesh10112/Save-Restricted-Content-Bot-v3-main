@@ -22,10 +22,12 @@ from utils.fast_transfer import (
     MAX_BOT_FILE_BYTES,
     MIN_PARALLEL_SIZE,
     SAFE_SPLIT_PART_BYTES,
+    _truncate_utf16,
     close_client_media_sessions,
     copy_file_slice,
     fast_download_media,
     fast_send_media,
+    prepare_caption_payload,
 )
 from utils.func import (
     E,
@@ -537,28 +539,29 @@ def _extract_zip_safely(zip_path: str, dest_dir: str) -> tuple[list[str], str | 
     return sorted(extracted), None
 
 
-def _build_zip_item_caption(zip_name: str, inner_rel_path: str, base_caption: str | None) -> str:
-    """Build caption containing both source ZIP filename and extracted inner file/video name."""
+def _prepend_html_caption(header_html: str, base_caption) -> dict:
+    """Safely prepend an HTML header before an existing string or structured caption without breaking Markdown."""
+    sections = [(header_html, ParseMode.HTML)]
+    if isinstance(base_caption, dict) and "sections" in base_caption:
+        sections.extend(base_caption["sections"])
+    elif base_caption:
+        sections.append((str(base_caption), ParseMode.DEFAULT))
+    return {"sections": sections}
+
+
+def _build_zip_item_caption(zip_name: str, inner_rel_path: str, base_caption) -> dict:
+    """Build HTML-safe caption containing both source ZIP filename and extracted inner file/video name."""
     inner_ext = os.path.splitext(inner_rel_path)[1].lower()
     item_icon = (
         "🎬" if inner_ext in VIDEO_EXTENSIONS
         else ("🎵" if inner_ext in AUDIO_EXTENSIONS
               else ("🖼️" if inner_ext in IMAGE_EXTENSIONS else "📄"))
     )
-    zip_clean = str(zip_name or "archive.zip").strip().replace("`", "'")
-    inner_clean = str(inner_rel_path or "file").strip().replace("`", "'")
-    meta_block = (
-        f"📦 **From ZIP:** `{zip_clean}`\n"
-        f"{item_icon} **File:** `{inner_clean}`"
+    meta_html = (
+        f"📦 <b>From ZIP:</b> <code>{html.escape(str(zip_name or 'archive.zip').strip())}</code>\n"
+        f"{item_icon} <b>File:</b> <code>{html.escape(str(inner_rel_path or 'file').strip())}</code>"
     )
-    if base_caption:
-        max_base = max(0, 1000 - len(meta_block) - 2)
-        if len(base_caption) > max_base:
-            base_trim = (base_caption[: max_base - 3] + "...") if max_base > 3 else base_caption[:max_base]
-        else:
-            base_trim = base_caption
-        return f"{meta_block}\n\n{base_trim}" if base_trim else meta_block
-    return meta_block[:1000]
+    return _prepend_html_caption(meta_html, base_caption)
 
 
 async def _split_video_with_ffmpeg(file_path: str, split_dir: str, total_duration: int, fsize_bytes: int) -> list[str]:
@@ -665,10 +668,7 @@ async def _upload_oversize_split(
             for idx, part_path in enumerate(video_parts, 1):
                 if cancel_uid and should_cancel(cancel_uid):
                     return 'Cancelled'
-                part_hdr = f"🎬 **Part {idx}/{total_parts}**"
-                part_cap = f"{part_hdr}\n\n{ft}" if ft else part_hdr
-                if len(part_cap) > 1000:
-                    part_cap = part_cap[:997] + "..."
+                part_cap = _prepend_html_caption(f"🎬 <b>Part {idx}/{total_parts}</b>", ft)
                 res_p = await _upload_local_media(
                     c,
                     tcid,
@@ -712,10 +712,10 @@ async def _upload_oversize_split(
             except Exception:
                 pass
             await asyncio.to_thread(copy_file_slice, file_path, offset, part_len, part_path)
-            part_hdr = f"📦 **Part {idx + 1}/{total_parts}** (`{base_name}`)"
-            part_cap = f"{part_hdr}\n\n{ft}" if ft else part_hdr
-            if len(part_cap) > 1000:
-                part_cap = part_cap[:997] + "..."
+            part_cap = _prepend_html_caption(
+                f"📦 <b>Part {idx + 1}/{total_parts}</b> (<code>{html.escape(base_name)}</code>)",
+                ft,
+            )
             res_p = await _upload_local_media(
                 c,
                 tcid,
@@ -743,13 +743,33 @@ async def _upload_oversize_split(
         shutil.rmtree(split_dir, ignore_errors=True)
 
 
+async def _send_with_safe_caption(send_coro_factory, cap_text: str, type_entities: list | None):
+    """Send media with sanitized caption/entities and retry as plain text if Telegram rejects entity bounds."""
+    cap_kwargs = (
+        {"caption": cap_text, "caption_entities": type_entities}
+        if type_entities
+        else ({"caption": cap_text, "parse_mode": ParseMode.DISABLED} if cap_text else {})
+    )
+    try:
+        return await _call_with_floodwait(lambda: send_coro_factory(cap_kwargs))
+    except Exception as send_err:
+        err_up = str(send_err).upper()
+        if cap_kwargs and (
+            "ENTITY_BOUNDS_INVALID" in err_up or "MEDIA_CAPTION_TOO_LONG" in err_up
+        ):
+            plain_cap = _truncate_utf16(cap_text, max_u16=950)
+            fallback_kwargs = {"caption": plain_cap, "parse_mode": ParseMode.DISABLED} if plain_cap else {}
+            return await _call_with_floodwait(lambda: send_coro_factory(fallback_kwargs))
+        raise
+
+
 async def _upload_local_media(
     c,
     tcid: int,
     d: int,
     p,
     file_path: str,
-    ft: str | None,
+    ft,
     rtmid: int | None,
     th: str | None,
     *,
@@ -793,6 +813,7 @@ async def _upload_local_media(
     is_audio = kind == "audio" or (kind == "auto" and file_ext in AUDIO_EXTENSIONS)
     is_photo = kind == "photo" or (kind == "auto" and file_ext in IMAGE_EXTENSIONS and fsize_bytes <= 10 * 1024 * 1024)
     use_parallel_up = fast_mode and fsize_bytes >= MIN_PARALLEL_SIZE and not is_photo
+    cap_text, cap_type_entities, cap_raw_entities = await prepare_caption_payload(c, ft)
 
     st = time.time()
     up_args = (c, d, p.id, st, step_label, fast_mode)
@@ -809,7 +830,7 @@ async def _upload_local_media(
             if use_parallel_up:
                 try:
                     await _call_with_floodwait(lambda: fast_send_media(
-                        c, tcid, file_path, caption=ft, thumb=vid_thumb,
+                        c, tcid, file_path, thumb=vid_thumb,
                         attributes=[
                             raw.types.DocumentAttributeVideo(
                                 duration=int(dur or 1),
@@ -821,34 +842,40 @@ async def _upload_local_media(
                         reply_to_message_id=rtmid,
                         progress=prog, progress_args=up_args,
                         workers=workers,
+                        prepared_caption=(cap_text, cap_raw_entities),
                     ))
                     sent_fast = True
                 except Exception as fe:
                     print(f"Parallel video upload fallback: {fe}", flush=True)
             if not sent_fast:
-                await _call_with_floodwait(lambda: c.send_video(
-                    tcid, video=file_path, caption=ft,
-                    thumb=vid_thumb, width=w, height=h, duration=dur,
-                    progress=prog, progress_args=up_args,
-                    reply_to_message_id=rtmid
-                ))
+                await _send_with_safe_caption(
+                    lambda kw: c.send_video(
+                        tcid, video=file_path, thumb=vid_thumb, width=w, height=h, duration=dur,
+                        progress=prog, progress_args=up_args, reply_to_message_id=rtmid, **kw
+                    ),
+                    cap_text,
+                    cap_type_entities,
+                )
         elif kind == "video_note":
             await _call_with_floodwait(lambda: c.send_video_note(
                 tcid, video_note=file_path, progress=prog,
                 progress_args=up_args, reply_to_message_id=rtmid
             ))
         elif kind == "voice":
-            await _call_with_floodwait(lambda: c.send_voice(
-                tcid, file_path, caption=ft, progress=prog,
-                progress_args=up_args, reply_to_message_id=rtmid
-            ))
+            await _send_with_safe_caption(
+                lambda kw: c.send_voice(
+                    tcid, file_path, progress=prog, progress_args=up_args, reply_to_message_id=rtmid, **kw
+                ),
+                cap_text,
+                cap_type_entities,
+            )
         elif is_audio:
             sent_fast = False
             meta = audio_meta or {}
             if use_parallel_up:
                 try:
                     await _call_with_floodwait(lambda: fast_send_media(
-                        c, tcid, file_path, caption=ft, thumb=th,
+                        c, tcid, file_path, thumb=th,
                         attributes=[
                             raw.types.DocumentAttributeAudio(
                                 duration=int(meta.get("duration") or 0),
@@ -859,51 +886,65 @@ async def _upload_local_media(
                         reply_to_message_id=rtmid,
                         progress=prog, progress_args=up_args,
                         workers=workers,
+                        prepared_caption=(cap_text, cap_raw_entities),
                     ))
                     sent_fast = True
                 except Exception as fe:
                     print(f"Parallel audio upload fallback: {fe}", flush=True)
             if not sent_fast:
-                await _call_with_floodwait(lambda: c.send_audio(
-                    tcid, audio=file_path, caption=ft, thumb=th,
-                    progress=prog, progress_args=up_args,
-                    reply_to_message_id=rtmid
-                ))
+                await _send_with_safe_caption(
+                    lambda kw: c.send_audio(
+                        tcid, audio=file_path, thumb=th, progress=prog,
+                        progress_args=up_args, reply_to_message_id=rtmid, **kw
+                    ),
+                    cap_text,
+                    cap_type_entities,
+                )
         elif is_photo:
             try:
-                await _call_with_floodwait(lambda: c.send_photo(
-                    tcid, photo=file_path, caption=ft,
-                    progress=prog, progress_args=up_args,
-                    reply_to_message_id=rtmid
-                ))
+                await _send_with_safe_caption(
+                    lambda kw: c.send_photo(
+                        tcid, photo=file_path, progress=prog,
+                        progress_args=up_args, reply_to_message_id=rtmid, **kw
+                    ),
+                    cap_text,
+                    cap_type_entities,
+                )
             except Exception:
                 if kind == "photo":
                     raise
-                await _call_with_floodwait(lambda: c.send_document(
-                    tcid, document=file_path, caption=ft, thumb=th,
-                    progress=prog, progress_args=up_args,
-                    reply_to_message_id=rtmid
-                ))
+                await _send_with_safe_caption(
+                    lambda kw: c.send_document(
+                        tcid, document=file_path, thumb=th, progress=prog,
+                        progress_args=up_args, reply_to_message_id=rtmid, **kw
+                    ),
+                    cap_text,
+                    cap_type_entities,
+                )
         else:
             sent_fast = False
             if use_parallel_up:
                 try:
                     await _call_with_floodwait(lambda: fast_send_media(
-                        c, tcid, file_path, caption=ft, thumb=th,
+                        c, tcid, file_path, thumb=th,
                         reply_to_message_id=rtmid,
                         progress=prog, progress_args=up_args,
                         workers=workers,
                         force_document=True,
+                        prepared_caption=(cap_text, cap_raw_entities),
                     ))
                     sent_fast = True
                 except Exception as fe:
                     print(f"Parallel document upload fallback: {fe}", flush=True)
             if not sent_fast:
-                await _call_with_floodwait(lambda: c.send_document(
-                    tcid, document=file_path, caption=ft, thumb=th,
-                    progress=prog, progress_args=up_args,
-                    reply_to_message_id=rtmid
-                ))
+                await _send_with_safe_caption(
+                    lambda kw: c.send_document(
+                        tcid, document=file_path, thumb=th, progress=prog,
+                        progress_args=up_args, reply_to_message_id=rtmid, **kw
+                    ),
+                    cap_text,
+                    cap_type_entities,
+                )
         return 'Done 💋'
     except Exception as e:
         try:
