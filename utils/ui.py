@@ -372,3 +372,15 @@ async def send_styled_photo(
                 break
 
     return False, None
+
+
+async def create_forum_topic_botapi(chat_id: int | str, title: str) -> tuple[int | None, str | None]:
+    """Create a Forum topic via Telegram Bot API HTTP (immune to Pyrofork MTProto schema changes)."""
+    clean_title = str(title or "Topic").strip()[:128] or "Topic"
+    ok, result, desc = await _bot_api_call(
+        "createForumTopic",
+        payload={"chat_id": chat_id, "name": clean_title},
+    )
+    if ok and isinstance(result, dict) and result.get("message_thread_id"):
+        return int(result["message_thread_id"]), None
+    return None, desc or "createForumTopic_failed"

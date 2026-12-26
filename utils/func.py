@@ -4,6 +4,7 @@
 
 import concurrent.futures
 import html
+import inspect
 import random
 import secrets
 import tempfile
@@ -1211,6 +1212,68 @@ async def _invalidate_forum_topic(chat_target, topic_key: str, *, user_id: int |
         pass
 
 
+async def _create_forum_topic_resilient(pyro_app, chat_target, title: str) -> tuple[int | None, str | None]:
+    """Create a forum topic via Bot API HTTP first (layer-independent), falling back to dynamic MTProto."""
+    clean_title = str(title or "Topic").strip()[:128] or "Topic"
+
+    # Allow unit-test mock clients without real Pyrofork Client subclassing
+    from pyrogram import Client as _PyroClient, raw as _pyro_raw
+    if pyro_app is not None and not isinstance(pyro_app, _PyroClient):
+        try:
+            created = await pyro_app.create_forum_topic(chat_target, clean_title)
+            tid = int(getattr(created, "id", 0) or getattr(created, "message_thread_id", 0) or 0)
+            return (tid, None) if tid > 0 else (None, "TOPIC_CREATE_EMPTY")
+        except Exception as mock_err:
+            err_up = str(mock_err).upper()
+            if any(k in err_up for k in _NO_FORUM_ERRORS):
+                return None, "CHAT_NOT_FORUM"
+            return None, str(mock_err)
+
+    from utils.ui import create_forum_topic_botapi
+    tid, botapi_err = await create_forum_topic_botapi(chat_target, clean_title)
+    if tid and tid > 0:
+        return tid, None
+
+    err_low = str(botapi_err or "").lower()
+    if "not a forum" in err_low or "chat_not_forum" in err_low:
+        return None, "CHAT_NOT_FORUM"
+    if any(k in err_low for k in ("not enough rights", "rights", "forbidden", "kicked", "chat not found", "peer_id_invalid")):
+        return None, str(botapi_err)
+
+    # Dynamic MTProto fallback handling both `peer=` and `channel=` schema versions
+    if pyro_app is None:
+        return None, str(botapi_err or "no_client")
+    last_err = botapi_err
+    try:
+        peer = await pyro_app.resolve_peer(chat_target)
+        from utils.fast_transfer import extract_sent_message_id
+        for raw_cls in (
+            getattr(_pyro_raw.functions.channels, "CreateForumTopic", None),
+            getattr(_pyro_raw.functions.messages, "CreateForumTopic", None),
+        ):
+            if raw_cls is None:
+                continue
+            try:
+                params = inspect.signature(raw_cls.__init__).parameters
+                kw = {"title": clean_title, "random_id": pyro_app.rnd_id()}
+                if "peer" in params:
+                    kw["peer"] = peer
+                elif "channel" in params:
+                    kw["channel"] = peer
+                r = await pyro_app.invoke(raw_cls(**kw))
+                mt_tid = extract_sent_message_id(r)
+                if mt_tid and mt_tid > 0:
+                    return mt_tid, None
+            except Exception as mt_err:
+                mt_up = str(mt_err).upper()
+                if any(k in mt_up for k in _NO_FORUM_ERRORS):
+                    return None, "CHAT_NOT_FORUM"
+                last_err = str(mt_err)
+    except Exception as resolve_err:
+        last_err = str(resolve_err)
+    return None, str(last_err or "createForumTopic_failed")
+
+
 async def get_or_create_forum_topic(
     pyro_app,
     chat_target,
@@ -1249,9 +1312,14 @@ async def get_or_create_forum_topic(
                 pass
 
         try:
-            created = await pyro_app.create_forum_topic(chat_target, title[:128])
-            tid = int(getattr(created, "id", 0) or 0)
-            if tid <= 0:
+            tid, create_err = await _create_forum_topic_resilient(pyro_app, chat_target, title[:128])
+            if create_err:
+                if create_err == "CHAT_NOT_FORUM":
+                    logger.info(f"Log group {chat_target} does not have Forum Topics enabled; sending in main chat.")
+                else:
+                    logger.warning(f"Could not create forum topic '{title}' in {chat_target}: {create_err}")
+                return None, create_err
+            if not tid or tid <= 0:
                 return None, "TOPIC_CREATE_EMPTY"
             _topic_cache[cache_key] = tid
             try:
