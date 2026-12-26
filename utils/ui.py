@@ -155,12 +155,13 @@ async def _bot_api_call(
 
 
 async def send_styled_message(
-    chat_id: int,
+    chat_id: int | str,
     text: str,
     rows: list[list[dict[str, Any]]] | None = None,
     *,
     parse_mode: str = "HTML",
     reply_to_message_id: int | None = None,
+    message_thread_id: int | None = None,
     disable_web_page_preview: bool = True,
     protect_content: bool = False,
     pyro_message=None,
@@ -170,9 +171,11 @@ async def send_styled_message(
 ):
     """Send a message via Bot API HTTP (supporting colored buttons), falling back to Pyrogram/Telethon."""
     payload: dict[str, Any] = {
-        "chat_id": int(chat_id),
+        "chat_id": int(chat_id) if str(chat_id).lstrip("-").isdigit() else str(chat_id),
         "text": text,
     }
+    if message_thread_id:
+        payload["message_thread_id"] = int(message_thread_id)
     if parse_mode:
         payload["parse_mode"] = parse_mode
     if disable_web_page_preview:
@@ -374,13 +377,77 @@ async def send_styled_photo(
     return False, None
 
 
-async def create_forum_topic_botapi(chat_id: int | str, title: str) -> tuple[int | None, str | None]:
-    """Create a Forum topic via Telegram Bot API HTTP (immune to Pyrofork MTProto schema changes)."""
+async def create_forum_topic_botapi_detailed(
+    chat_id: int | str,
+    title: str,
+) -> tuple[int | None, str | None, int | None, bool]:
+    """Create a Forum topic via Bot API HTTP.
+
+    Returns (thread_id, err_desc, migrated_chat_id, telegram_responded).
+    """
     clean_title = str(title or "Topic").strip()[:128] or "Topic"
     ok, result, desc = await _bot_api_call(
         "createForumTopic",
         payload={"chat_id": chat_id, "name": clean_title},
     )
     if ok and isinstance(result, dict) and result.get("message_thread_id"):
-        return int(result["message_thread_id"]), None
-    return None, desc or "createForumTopic_failed"
+        return int(result["message_thread_id"]), None, None, True
+
+    migrated = None
+    responded = isinstance(result, dict) and ("ok" in result or "error_code" in result)
+    if isinstance(result, dict):
+        params = result.get("parameters")
+        if isinstance(params, dict) and params.get("migrate_to_chat_id"):
+            migrated = int(params["migrate_to_chat_id"])
+    return None, (desc or "createForumTopic_failed"), migrated, responded
+
+
+async def create_forum_topic_botapi(chat_id: int | str, title: str) -> tuple[int | None, str | None]:
+    """Create a Forum topic via Telegram Bot API HTTP (immune to Pyrofork MTProto schema changes)."""
+    tid, err, _migrated, _responded = await create_forum_topic_botapi_detailed(chat_id, title)
+    return tid, err
+
+
+async def inspect_forum_chat_botapi(chat_id: int | str) -> dict[str, Any]:
+    """Inspect target chat type, forum status, and bot Manage Topics permission via Bot API HTTP."""
+    info: dict[str, Any] = {
+        "ok": False,
+        "chat_id": chat_id,
+        "chat_type": "",
+        "title": "",
+        "is_forum": False,
+        "bot_status": "",
+        "can_manage_topics": False,
+        "migrate_to_chat_id": None,
+        "error": "",
+    }
+    ok_chat, res_chat, desc_chat = await _bot_api_call("getChat", payload={"chat_id": chat_id})
+    if not ok_chat or not isinstance(res_chat, dict):
+        if isinstance(res_chat, dict):
+            params = res_chat.get("parameters")
+            if isinstance(params, dict) and params.get("migrate_to_chat_id"):
+                info["migrate_to_chat_id"] = int(params["migrate_to_chat_id"])
+        info["error"] = desc_chat or "getChat failed"
+        return info
+
+    info["ok"] = True
+    info["chat_type"] = str(res_chat.get("type") or "").lower()
+    info["title"] = str(res_chat.get("title") or res_chat.get("username") or "")
+    info["is_forum"] = bool(res_chat.get("is_forum"))
+
+    ok_me, res_me, _ = await _bot_api_call("getMe", payload={})
+    bot_id = res_me.get("id") if (ok_me and isinstance(res_me, dict)) else None
+    if bot_id:
+        ok_mem, res_mem, desc_mem = await _bot_api_call(
+            "getChatMember", payload={"chat_id": chat_id, "user_id": int(bot_id)}
+        )
+        if ok_mem and isinstance(res_mem, dict):
+            info["bot_status"] = str(res_mem.get("status") or "").lower()
+            if info["bot_status"] == "creator":
+                info["can_manage_topics"] = True
+            elif info["bot_status"] == "administrator":
+                # Telegram defaults Manage Topics cleanly on forum supergroups if field is explicit or omitted
+                info["can_manage_topics"] = bool(res_mem.get("can_manage_topics", True))
+        else:
+            info["error"] = desc_mem or ""
+    return info

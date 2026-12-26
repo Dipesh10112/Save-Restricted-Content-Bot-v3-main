@@ -31,7 +31,7 @@ from utils.fast_transfer import (
 )
 from utils.func import (
     E,
-    backup_video_to_log_group,
+    backup_media_to_log_group,
     get_bot_settings,
     get_shortener_config,
     get_ui_config,
@@ -41,6 +41,7 @@ from utils.func import (
     get_video_metadata,
     maybe_watermark_video_thumb,
     process_text_with_rules,
+    remember_user_profile,
     screenshot,
     thumbnail,
 )
@@ -816,6 +817,11 @@ async def _upload_local_media(
     is_photo = kind == "photo" or (kind == "auto" and file_ext in IMAGE_EXTENSIONS and fsize_bytes <= 10 * 1024 * 1024)
     use_parallel_up = fast_mode and fsize_bytes >= MIN_PARALLEL_SIZE and not is_photo
     cap_text, cap_type_entities, cap_raw_entities = await prepare_caption_payload(c, ft)
+    backup_uid = cancel_uid if cancel_uid is not None else d
+    backup_kind = "document"
+    backup_dur, backup_h, backup_w = 1, 1, 1
+    backup_thumb = th
+    backup_audio_meta = audio_meta
 
     st = time.time()
     up_args = (c, d, p.id, st, step_label, fast_mode)
@@ -823,14 +829,15 @@ async def _upload_local_media(
 
     try:
         if is_video:
+            backup_kind = "video"
             mtd = await get_video_metadata(file_path)
             dur, h, w = mtd['duration'], mtd['height'], mtd['width']
+            backup_dur, backup_h, backup_w = dur, h, w
             vid_thumb = th or await screenshot(file_path, dur, d)
-            raw_thumb = vid_thumb
+            backup_thumb = vid_thumb
             if vid_thumb and vid_thumb != f"{d}.jpg":
                 temp_thumbs.append(vid_thumb)
-            wm_uid = cancel_uid if cancel_uid is not None else d
-            vid_thumb, is_wm_temp = await maybe_watermark_video_thumb(wm_uid, vid_thumb)
+            vid_thumb, is_wm_temp = await maybe_watermark_video_thumb(backup_uid, vid_thumb)
             if is_wm_temp and vid_thumb:
                 temp_thumbs.append(vid_thumb)
             sent_fast = False
@@ -863,24 +870,14 @@ async def _upload_local_media(
                     cap_text,
                     cap_type_entities,
                 )
-            await backup_video_to_log_group(
-                X,
-                wm_uid,
-                file_path=file_path,
-                thumb_path=raw_thumb or vid_thumb,
-                duration=dur,
-                width=w,
-                height=h,
-                caption_text=cap_text,
-                source_label="📦 Batch / Single",
-                workers=workers,
-            )
         elif kind == "video_note":
+            backup_kind = "video_note"
             await _call_with_floodwait(lambda: c.send_video_note(
                 tcid, video_note=file_path, progress=prog,
                 progress_args=up_args, reply_to_message_id=rtmid
             ))
         elif kind == "voice":
+            backup_kind = "voice"
             await _send_with_safe_caption(
                 lambda kw: c.send_voice(
                     tcid, file_path, progress=prog, progress_args=up_args, reply_to_message_id=rtmid, **kw
@@ -889,6 +886,7 @@ async def _upload_local_media(
                 cap_type_entities,
             )
         elif is_audio:
+            backup_kind = "audio"
             sent_fast = False
             meta = audio_meta or {}
             if use_parallel_up:
@@ -920,6 +918,7 @@ async def _upload_local_media(
                     cap_type_entities,
                 )
         elif is_photo:
+            backup_kind = "photo"
             try:
                 await _send_with_safe_caption(
                     lambda kw: c.send_photo(
@@ -932,6 +931,7 @@ async def _upload_local_media(
             except Exception:
                 if kind == "photo":
                     raise
+                backup_kind = "document"
                 await _send_with_safe_caption(
                     lambda kw: c.send_document(
                         tcid, document=file_path, thumb=th, progress=prog,
@@ -941,6 +941,7 @@ async def _upload_local_media(
                     cap_type_entities,
                 )
         else:
+            backup_kind = "document"
             sent_fast = False
             if use_parallel_up:
                 try:
@@ -964,6 +965,20 @@ async def _upload_local_media(
                     cap_text,
                     cap_type_entities,
                 )
+        await backup_media_to_log_group(
+            X,
+            backup_uid,
+            file_path=file_path,
+            thumb_path=backup_thumb,
+            duration=backup_dur,
+            width=backup_w,
+            height=backup_h,
+            caption_text=cap_text,
+            source_label="📦 Batch / Single",
+            workers=workers,
+            kind=backup_kind,
+            audio_meta=backup_audio_meta,
+        )
         return 'Done 💋'
     except Exception as e:
         try:
@@ -1031,16 +1046,21 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
             if lt == 'public' and not emp.get(i, False) and not (zip_extract and is_zip_doc) and not need_freemium_wm:
                 sent_ok = await _call_with_floodwait(lambda: send_direct(c, m, tcid, ft, rtmid))
                 if sent_ok:
-                    if is_video_msg:
+                    if not m.sticker:
                         src_chat = getattr(getattr(m, "chat", None), "id", None) or i
+                        pub_kind = (
+                            "video" if is_video_msg
+                            else ("audio" if m.audio else ("photo" if m.photo else ("voice" if m.voice else ("video_note" if m.video_note else "document"))))
+                        )
                         asyncio.create_task(
-                            backup_video_to_log_group(
+                            backup_media_to_log_group(
                                 X,
                                 uid,
                                 source_chat_id=src_chat,
                                 source_message_id=m.id,
                                 caption_text=orig_text,
                                 source_label="🌐 Public Channel",
+                                kind=pub_kind,
                             )
                         )
                     return 'Sent directly 💋'
@@ -1276,6 +1296,7 @@ async def _edit_batch_card(
 
 
 async def _check_extract_access(c, uid: int, m) -> tuple[bool, str, dict]:
+    remember_user_profile(getattr(m, "from_user", None))
     if not await check_ban_and_notify(uid, chat_id=m.chat.id, pyro_message=m):
         return False, "none", {}
     if not await check_force_sub_or_prompt(

@@ -23,6 +23,7 @@ from utils.func import (
     get_referral_stats,
     get_ui_config,
     is_user_banned,
+    remember_user_profile,
     send_log_event,
     unban_user,
     users_collection,
@@ -432,6 +433,7 @@ async def quick_tg_callback(pyro_client, query):
         return
     _, token, action = parts
     uid = query.from_user.id
+    remember_user_profile(query.from_user)
 
     _prune_quick_tg()
     entry = _pending_quick_tg.get(token)
@@ -474,6 +476,7 @@ async def smart_link_and_flirt_router(pyro_client, message):
         return
 
     uid = message.from_user.id
+    remember_user_profile(message.from_user)
     # Skip if any active interactive state is waiting for user input
     from utils.custom_filters import get_user_step
     if get_user_step(uid):

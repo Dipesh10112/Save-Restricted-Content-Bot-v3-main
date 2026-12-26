@@ -37,6 +37,7 @@ from utils.ui import (
     STYLE_PRIMARY,
     btn,
     edit_styled_message,
+    inspect_forum_chat_botapi,
     send_styled_message,
 )
 
@@ -348,36 +349,67 @@ async def handle_admin_callback(client, query):
             await query.answer("⚠️ Pehle Log Group ID set karein!", show_alert=True)
             return
         await query.answer("🧪 Testing Forum Topics...")
-        owner_name = query.from_user.first_name or "Owner"
-        owner_uname = getattr(query.from_user, "username", "") or ""
-        login_tid, l_err = await get_or_create_forum_topic(
-            client, target, topic_key="login", title=LOGIN_TOPIC_TITLE
-        )
-        user_tid, u_err = await get_or_create_forum_topic(
-            client,
-            target,
-            topic_key=f"user:{uid}",
-            title=_format_user_topic_title(uid, owner_name, owner_uname),
-            user_id=uid,
-            first_name=owner_name,
-            username=owner_uname,
-        )
-        try:
-            await send_log_event(
-                client,
-                "✅ <b>Forum Topics Test Successful!</b> Log Group &amp; Backup ready hai.",
-                topic_key="login",
-                topic_title=LOGIN_TOPIC_TITLE,
-                raise_on_error=True,
+        diag = await inspect_forum_chat_botapi(target)
+        if diag.get("migrate_to_chat_id"):
+            new_id = int(diag["migrate_to_chat_id"])
+            cur = await update_bot_settings(log_group=str(new_id))
+            target = new_id
+            diag = await inspect_forum_chat_botapi(target)
+
+        if not diag.get("ok"):
+            note = (
+                f"❌ <b>Group access nahi ho paaya:</b> <code>{html.escape(str(diag.get('error') or 'Unknown'))}</code>\n"
+                f"<i>Check karein ki sahi <code>-100...</code> ID daala hai aur main bot group mein added hai.</i>"
             )
-            if l_err == "CHAT_NOT_FORUM" or u_err == "CHAT_NOT_FORUM":
-                note = "⚠️ <b>Message sent, par group mein Topics enabled nahi hain!</b> Group Settings → Topics ON karein taaki user-wise &amp; login topics alag banein."
-            elif l_err or u_err:
-                note = f"⚠️ <b>Partial warning:</b> <code>{html.escape(str(l_err or u_err)[:140])}</code>"
-            else:
-                note = f"✅ <b>Topics Verified!</b> Login Topic ID: <code>{login_tid}</code> • Test User Topic ID: <code>{user_tid}</code>"
-        except Exception as exc:
-            note = f"❌ <b>Test Failed:</b> <code>{html.escape(str(exc)[:180])}</code>\n<i>Check karein ki bot group mein Admin hai aur Manage Topics permission ON hai.</i>"
+        elif diag.get("chat_type") == "channel":
+            note = (
+                "❌ <b>Yeh ek Channel hai!</b>\n"
+                "Telegram mein Forum Topics sirf <b>Supergroup</b> mein bante hain — ek Group banake Topics ON karein aur uska ID daalein."
+            )
+        elif diag.get("chat_type") == "group":
+            note = (
+                "❌ <b>Yeh normal Group hai (Supergroup nahi)!</b>\n"
+                "Group Settings → Edit → <b>Topics ON</b> karein. Topics ON hote hi Telegram naya <code>-100...</code> ID banata hai — wahi ID set karein."
+            )
+        elif not diag.get("is_forum"):
+            note = (
+                "❌ <b>Is Group mein Topics OFF hain!</b>\n"
+                "Group Edit → <b>Topics</b> option ON karein, phir <b>Test Topics</b> dabaye."
+            )
+        elif diag.get("bot_status") not in ("administrator", "creator"):
+            note = (
+                "❌ <b>Main Bot group mein Admin nahi hai!</b>\n"
+                "Bot ko Group Admin banayein aur <b>Manage Topics</b> permission ON karein."
+            )
+        elif not diag.get("can_manage_topics"):
+            note = (
+                "❌ <b>Manage Topics permission OFF hai!</b>\n"
+                "Group Admins → Bot permissions → <b>Manage Topics</b> ON karein."
+            )
+        else:
+            login_tid, l_err = await get_or_create_forum_topic(
+                client, target, topic_key="login", title=LOGIN_TOPIC_TITLE
+            )
+            try:
+                await send_log_event(
+                    client,
+                    "✅ <b>Log Group Verified!</b>\n"
+                    "• <b>User Logins:</b> isi <code>🔐 User Logins</code> topic mein aayenge\n"
+                    "• <b>User Backups:</b> jab koi user video/file extract karega tab uske <code>&lt;Name • UserID&gt;</code> topic mein auto-store hongi.",
+                    topic_key="login",
+                    topic_title=LOGIN_TOPIC_TITLE,
+                    raise_on_error=True,
+                )
+                if l_err:
+                    note = f"⚠️ <b>Topic issue:</b> <code>{html.escape(str(l_err)[:180])}</code>"
+                else:
+                    note = (
+                        f"✅ <b>Log Group Ready ({html.escape(diag.get('title') or str(target))})!</b>\n"
+                        f"🔐 Login Topic ID: <code>{login_tid}</code>\n"
+                        f"<i>Users ke videos/files nikaalne par unke Name + User ID ka topic auto-ban jayega.</i>"
+                    )
+            except Exception as exc:
+                note = f"❌ <b>Send Failed:</b> <code>{html.escape(str(exc)[:180])}</code>"
         text, rows = render_log_group_panel(cur, notice=note)
         await edit_styled_message(
             query.message.chat.id, query.message.id, text, rows=rows, parse_mode="HTML", pyro_message=query.message
@@ -923,8 +955,13 @@ async def handle_admin_input(client, message):
                     await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
             return
         clean_ch = raw_txt.strip()
-        if clean_ch.startswith("https://t.me/") or clean_ch.startswith("t.me/"):
-            clean_ch = "@" + clean_ch.rstrip("/").split("/")[-1].lstrip("@")
+        priv_match = re.match(r"^(?:https?://)?(?:t\.me|telegram\.me)/c/(\d+)(?:/\d+)?(?:\?.*)?$", clean_ch)
+        if priv_match:
+            clean_ch = f"-100{priv_match.group(1)}"
+        else:
+            pub_match = re.match(r"^(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]{4,})(?:/\d+)?(?:\?.*)?$", clean_ch)
+            if pub_match:
+                clean_ch = f"@{pub_match.group(1)}"
         if not re.match(r"^(?:-\d{6,}|@[A-Za-z0-9_]{4,})$", clean_ch):
             if panel_msg:
                 await edit_styled_message(
@@ -942,7 +979,21 @@ async def handle_admin_input(client, message):
                 text, rows = render_force_sub_panel(updated, notice=f"✅ <b>Channel saved: <code>{html.escape(clean_ch)}</code></b>")
                 await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
             else:
-                text, rows = render_log_group_panel(updated, notice=f"✅ <b>Log Group saved: <code>{html.escape(clean_ch)}</code></b>")
+                diag = await inspect_forum_chat_botapi(_parse_log_target(clean_ch) or clean_ch)
+                if diag.get("migrate_to_chat_id"):
+                    clean_ch = str(diag["migrate_to_chat_id"])
+                    updated = await update_bot_settings(log_group=clean_ch)
+                    diag = await inspect_forum_chat_botapi(_parse_log_target(clean_ch) or clean_ch)
+                warn = ""
+                if diag.get("ok") and diag.get("chat_type") != "supergroup":
+                    warn = f"\n⚠️ <b>Warning:</b> Yeh <code>{html.escape(diag.get('chat_type'))}</code> hai — Forum Topics sirf Supergroup mein bante hain!"
+                elif diag.get("ok") and not diag.get("is_forum"):
+                    warn = "\n⚠️ <b>Warning:</b> Group mein <b>Topics OFF</b> hain — Topics ON karein!"
+                elif diag.get("ok") and not diag.get("can_manage_topics"):
+                    warn = "\n⚠️ <b>Warning:</b> Bot ko Admin banake <b>Manage Topics</b> permission ON karein!"
+                text, rows = render_log_group_panel(
+                    updated, notice=f"✅ <b>Log Group saved: <code>{html.escape(clean_ch)}</code></b>{warn}"
+                )
                 await edit_styled_message(panel_msg.chat.id, panel_msg.id, text, rows=rows, parse_mode="HTML", pyro_message=panel_msg)
         return
 

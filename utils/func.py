@@ -1121,6 +1121,7 @@ async def get_referral_stats(user_id: int) -> dict:
 
 _topic_cache: dict[tuple[str, str], int] = {}
 _topic_locks: dict[tuple[str, str], asyncio.Lock] = {}
+_user_identity_cache: dict[int, tuple[str, str]] = {}
 LOGIN_TOPIC_TITLE = "🔐 User Logins"
 _TOPIC_RETRY_ERRORS = (
     "TOPIC_ID_INVALID",
@@ -1166,6 +1167,37 @@ def _mask_phone(phone: str | None) -> str:
     return f"{digits[:3]}••••{digits[-4:]}"
 
 
+def remember_user_profile(
+    user_obj=None,
+    *,
+    user_id: int | None = None,
+    first_name: str = "",
+    username: str = "",
+) -> tuple[str, str] | None:
+    """Cache display name & username of the interacting Telegram user (ignores bot accounts)."""
+    if user_obj is not None:
+        if getattr(user_obj, "is_bot", False):
+            return None
+        uid = getattr(user_obj, "id", None) or user_id
+        fn_part = str(getattr(user_obj, "first_name", "") or "").strip()
+        ln_part = str(getattr(user_obj, "last_name", "") or "").strip()
+        fn = " ".join(p for p in (fn_part, ln_part) if p).strip() or str(first_name or "").strip()
+        un = str(getattr(user_obj, "username", "") or username or "").strip().lstrip("@")
+    else:
+        uid = user_id
+        fn = str(first_name or "").strip()
+        un = str(username or "").strip().lstrip("@")
+
+    if not uid:
+        return None
+    uid_int = int(uid)
+    if fn or un:
+        prev_fn, prev_un = _user_identity_cache.get(uid_int, ("", ""))
+        _user_identity_cache[uid_int] = (fn or prev_fn, un or prev_un)
+        return _user_identity_cache[uid_int]
+    return None
+
+
 async def _resolve_user_identity(
     pyro_app,
     user_id: int,
@@ -1175,6 +1207,10 @@ async def _resolve_user_identity(
     uid = int(user_id)
     fn = str(first_name or "").strip()
     un = str(username or "").strip().lstrip("@")
+    if not fn and uid in _user_identity_cache:
+        c_fn, c_un = _user_identity_cache[uid]
+        fn = c_fn
+        un = un or c_un
     if fn:
         return fn, un
     try:
@@ -1187,10 +1223,14 @@ async def _resolve_user_identity(
     if not fn and pyro_app is not None:
         try:
             tg_user = await pyro_app.get_users(uid)
-            fn = str(getattr(tg_user, "first_name", "") or "").strip()
+            fn_p = str(getattr(tg_user, "first_name", "") or "").strip()
+            ln_p = str(getattr(tg_user, "last_name", "") or "").strip()
+            fn = " ".join(p for p in (fn_p, ln_p) if p).strip()
             un = un or str(getattr(tg_user, "username", "") or "").strip().lstrip("@")
         except Exception:
             pass
+    if fn or un:
+        _user_identity_cache[uid] = (fn, un)
     return fn or f"User_{uid}", un
 
 
@@ -1229,18 +1269,36 @@ async def _create_forum_topic_resilient(pyro_app, chat_target, title: str) -> tu
                 return None, "CHAT_NOT_FORUM"
             return None, str(mock_err)
 
-    from utils.ui import create_forum_topic_botapi
-    tid, botapi_err = await create_forum_topic_botapi(chat_target, clean_title)
+    from utils.ui import create_forum_topic_botapi_detailed
+    tid, botapi_err, migrated_id, telegram_responded = await create_forum_topic_botapi_detailed(
+        chat_target, clean_title
+    )
+    if migrated_id:
+        try:
+            await update_bot_settings(log_group=str(migrated_id))
+            chat_target = migrated_id
+            tid, botapi_err, _m2, telegram_responded = await create_forum_topic_botapi_detailed(
+                migrated_id, clean_title
+            )
+        except Exception:
+            pass
+
     if tid and tid > 0:
         return tid, None
 
     err_low = str(botapi_err or "").lower()
-    if "not a forum" in err_low or "chat_not_forum" in err_low:
+    if (
+        "not a forum" in err_low
+        or "chat_not_forum" in err_low
+        or "only for supergroups" in err_low
+        or "must be a supergroup" in err_low
+    ):
         return None, "CHAT_NOT_FORUM"
-    if any(k in err_low for k in ("not enough rights", "rights", "forbidden", "kicked", "chat not found", "peer_id_invalid")):
+    if telegram_responded:
+        # Telegram Bot API gave an authoritative error; don't mask it behind older MTProto client schemas
         return None, str(botapi_err)
 
-    # Dynamic MTProto fallback handling both `peer=` and `channel=` schema versions
+    # Dynamic MTProto fallback only when Bot API HTTP was unreachable or missing BOT_TOKEN
     if pyro_app is None:
         return None, str(botapi_err or "no_client")
     last_err = botapi_err
@@ -1413,9 +1471,20 @@ async def send_log_event(
                     disable_web_page_preview=True,
                     message_thread_id=thread_id,
                 )
+            # Bot API HTTP fallback (handles thread delivery cleanly even if Pyrofork wrapper fails)
+            from utils.ui import send_styled_message
+            botapi_res = await send_styled_message(
+                target,
+                text_html,
+                parse_mode="HTML",
+                message_thread_id=thread_id,
+                disable_web_page_preview=True,
+            )
+            if botapi_res is not None:
+                return botapi_res
             raise
     except Exception as e:
-        logger.debug(f"Log group send skipped: {e}")
+        logger.warning(f"Log group send skipped: {e}")
         if raise_on_error:
             raise
         return None
@@ -1468,7 +1537,7 @@ async def log_user_login_event(
         )
         return sent is not None
     except Exception as e:
-        logger.debug(f"Login log skipped for {user_id}: {e}")
+        logger.warning(f"Login log skipped for {user_id}: {e}")
         return False
 
 
@@ -1488,8 +1557,10 @@ async def backup_video_to_log_group(
     first_name: str = "",
     username: str = "",
     workers: int = 4,
+    kind: str = "video",
+    audio_meta: dict | None = None,
 ) -> bool:
-    """Store every downloaded video inside the user's own Forum Topic (`Name • UserID`) in LOG_GROUP."""
+    """Store every extracted video/file inside that user's own Forum Topic (`Name • UserID`) in LOG_GROUP."""
     try:
         settings = await get_bot_settings()
         target = _parse_log_target(settings.get("log_group"))
@@ -1510,10 +1581,18 @@ async def backup_video_to_log_group(
             username=un,
         )
 
+        kind_labels = {
+            "video": "🎬 <b>Video Backup</b>",
+            "audio": "🎵 <b>Audio Backup</b>",
+            "photo": "🖼️ <b>Photo Backup</b>",
+            "voice": "🎙️ <b>Voice Backup</b>",
+            "video_note": "⭕ <b>Video Note Backup</b>",
+        }
+        kind_hdr = kind_labels.get(kind, "📁 <b>File Backup</b>")
         u_disp = f"@{html.escape(un)}" if un else "None"
         src_line = f" • <code>{html.escape(source_label)}</code>" if source_label else ""
         header = (
-            f"🎬 <b>Video Backup</b>{src_line}\n"
+            f"{kind_hdr}{src_line}\n"
             f"👤 <b>User:</b> {html.escape(fn)} ({u_disp}) | <code>{uid}</code>"
         )
         raw_cap = str(caption_text or "").strip()
@@ -1555,6 +1634,112 @@ async def backup_video_to_log_group(
                 return False
 
             use_thumb = thumb_path if (thumb_path and os.path.isfile(thumb_path)) else None
+            use_workers = max(2, min(6, int(workers or 4)))
+
+            if kind == "video":
+                if fsize >= MIN_PARALLEL_SIZE:
+                    try:
+                        await fast_send_media(
+                            pyro_app,
+                            target,
+                            file_path,
+                            caption={"sections": [(backup_cap, ParseMode.HTML)]},
+                            thumb=use_thumb,
+                            attributes=[
+                                pyro_raw.types.DocumentAttributeVideo(
+                                    duration=max(1, int(duration or 1)),
+                                    w=max(1, int(width or 1)),
+                                    h=max(1, int(height or 1)),
+                                    supports_streaming=True,
+                                )
+                            ],
+                            message_thread_id=tid,
+                            workers=use_workers,
+                        )
+                        return True
+                    except Exception as fast_err:
+                        if tid and any(k in str(fast_err).upper() for k in _TOPIC_RETRY_ERRORS):
+                            raise
+                        logger.debug(f"Backup fast video fallback for {uid}: {fast_err}")
+                await pyro_app.send_video(
+                    target,
+                    video=file_path,
+                    caption=backup_cap,
+                    parse_mode=ParseMode.HTML,
+                    thumb=use_thumb,
+                    width=max(1, int(width or 1)),
+                    height=max(1, int(height or 1)),
+                    duration=max(1, int(duration or 1)),
+                    supports_streaming=True,
+                    message_thread_id=tid,
+                )
+                return True
+
+            if kind == "audio":
+                meta = audio_meta or {}
+                if fsize >= MIN_PARALLEL_SIZE:
+                    try:
+                        await fast_send_media(
+                            pyro_app,
+                            target,
+                            file_path,
+                            caption={"sections": [(backup_cap, ParseMode.HTML)]},
+                            thumb=use_thumb,
+                            attributes=[
+                                pyro_raw.types.DocumentAttributeAudio(
+                                    duration=max(0, int(meta.get("duration") or duration or 0)),
+                                    title=meta.get("title"),
+                                    performer=meta.get("performer"),
+                                )
+                            ],
+                            message_thread_id=tid,
+                            workers=use_workers,
+                        )
+                        return True
+                    except Exception as fast_err:
+                        if tid and any(k in str(fast_err).upper() for k in _TOPIC_RETRY_ERRORS):
+                            raise
+                await pyro_app.send_audio(
+                    target,
+                    audio=file_path,
+                    caption=backup_cap,
+                    parse_mode=ParseMode.HTML,
+                    thumb=use_thumb,
+                    duration=max(0, int(meta.get("duration") or duration or 0)),
+                    title=meta.get("title"),
+                    performer=meta.get("performer"),
+                    message_thread_id=tid,
+                )
+                return True
+
+            if kind == "photo" and fsize <= 10 * 1024 * 1024:
+                await pyro_app.send_photo(
+                    target,
+                    photo=file_path,
+                    caption=backup_cap,
+                    parse_mode=ParseMode.HTML,
+                    message_thread_id=tid,
+                )
+                return True
+
+            if kind == "voice":
+                await pyro_app.send_voice(
+                    target,
+                    voice=file_path,
+                    caption=backup_cap,
+                    parse_mode=ParseMode.HTML,
+                    message_thread_id=tid,
+                )
+                return True
+
+            if kind == "video_note":
+                await pyro_app.send_video_note(
+                    target,
+                    video_note=file_path,
+                    message_thread_id=tid,
+                )
+                return True
+
             if fsize >= MIN_PARALLEL_SIZE:
                 try:
                     await fast_send_media(
@@ -1563,33 +1748,21 @@ async def backup_video_to_log_group(
                         file_path,
                         caption={"sections": [(backup_cap, ParseMode.HTML)]},
                         thumb=use_thumb,
-                        attributes=[
-                            pyro_raw.types.DocumentAttributeVideo(
-                                duration=max(1, int(duration or 1)),
-                                w=max(1, int(width or 1)),
-                                h=max(1, int(height or 1)),
-                                supports_streaming=True,
-                            )
-                        ],
                         message_thread_id=tid,
-                        workers=max(2, min(6, int(workers or 4))),
+                        workers=use_workers,
+                        force_document=True,
                     )
                     return True
                 except Exception as fast_err:
                     if tid and any(k in str(fast_err).upper() for k in _TOPIC_RETRY_ERRORS):
                         raise
-                    logger.debug(f"Backup fast upload fallback for {uid}: {fast_err}")
-
-            await pyro_app.send_video(
+            await pyro_app.send_document(
                 target,
-                video=file_path,
+                document=file_path,
                 caption=backup_cap,
                 parse_mode=ParseMode.HTML,
                 thumb=use_thumb,
-                width=max(1, int(width or 1)),
-                height=max(1, int(height or 1)),
-                duration=max(1, int(duration or 1)),
-                supports_streaming=True,
+                force_document=True,
                 message_thread_id=tid,
             )
             return True
@@ -1612,5 +1785,8 @@ async def backup_video_to_log_group(
                 return await _deliver(fresh_tid)
             raise
     except Exception as e:
-        logger.debug(f"Video backup to LOG_GROUP skipped for {user_id}: {e}")
+        logger.warning(f"Media backup to LOG_GROUP skipped for {user_id}: {e}")
         return False
+
+
+backup_media_to_log_group = backup_video_to_log_group

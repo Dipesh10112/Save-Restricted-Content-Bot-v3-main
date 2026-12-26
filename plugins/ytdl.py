@@ -41,12 +41,13 @@ from utils.fast_transfer import (
     fast_send_media,
 )
 from utils.func import (
-    backup_video_to_log_group,
+    backup_media_to_log_group,
     get_bot_settings,
     get_shortener_config,
     get_user_access_tier,
     get_video_metadata,
     maybe_watermark_video_thumb,
+    remember_user_profile,
     screenshot,
 )
 from utils.shortener import (
@@ -413,9 +414,10 @@ async def process_audio(bot_client, chat_id: int, user_id: int, url: str, status
             pass
 
         sent_fast = False
+        sent_res = None
         if workers > 1 and os.path.getsize(download_path) >= MIN_PARALLEL_SIZE:
             try:
-                await fast_send_media(
+                sent_res = await fast_send_media(
                     app,
                     chat_id,
                     download_path,
@@ -437,7 +439,7 @@ async def process_audio(bot_client, chat_id: int, user_id: int, url: str, status
                 logger.warning(f"Parallel audio upload fallback: {fe}")
 
         if not sent_fast:
-            await app.send_audio(
+            sent_res = await app.send_audio(
                 chat_id,
                 audio=download_path,
                 caption=caption,
@@ -448,6 +450,20 @@ async def process_audio(bot_client, chat_id: int, user_id: int, url: str, status
                 progress=progress_bar,
                 progress_args=("⬆️ **Tumhare paas bhej rahi hoon…**", prog, time.time()),
             )
+        await backup_media_to_log_group(
+            app,
+            user_id,
+            file_path=download_path,
+            source_chat_id=chat_id,
+            source_message_id=extract_sent_message_id(sent_res),
+            thumb_path=thumb_path,
+            duration=duration,
+            caption_text=safe_title,
+            source_label="🎵 Audio (/adl)",
+            workers=workers,
+            kind="audio",
+            audio_meta={"duration": duration, "title": title, "performer": "LEO EXTRACTOR"},
+        )
     except Exception as e:
         logger.exception("Error during audio extraction or upload")
         err_html = _format_friendly_error(e)
@@ -599,7 +615,7 @@ async def process_video(
                 progress=progress_bar,
                 progress_args=("⬆️ **Tumhare paas bhej rahi hoon…**", prog, time.time()),
             )
-        await backup_video_to_log_group(
+        await backup_media_to_log_group(
             app,
             user_id,
             file_path=download_path,
@@ -612,6 +628,7 @@ async def process_video(
             caption_text=safe_title,
             source_label="🎬 YT / Social (/dl)",
             workers=workers,
+            kind="video",
         )
     except Exception as e:
         logger.exception("An error occurred during download or upload.")
@@ -712,6 +729,7 @@ async def _check_ytdl_core_access(
 async def _check_ytdl_access(event) -> bool:
     sender = await event.get_sender()
     uname = getattr(sender, "first_name", None) or "Cutie"
+    remember_user_profile(sender, user_id=event.sender_id)
     return await _check_ytdl_core_access(
         event.sender_id,
         chat_id=event.chat_id,
@@ -724,6 +742,7 @@ async def _check_ytdl_access(event) -> bool:
 async def check_ytdl_pyro_access(pyro_client, message) -> bool:
     if not message or not message.from_user:
         return False
+    remember_user_profile(message.from_user)
     uname = message.from_user.first_name or "Cutie"
     return await _check_ytdl_core_access(
         message.from_user.id,
@@ -1074,9 +1093,10 @@ async def split_and_upload_file(pyro_app, sender: int, file_path: str, caption: 
             edit = await pyro_app.send_message(sender, f"💋 Part {part_number + 1}/{total_parts} bhej rahi hoon, cutie~")
             part_caption = f"🎬 **{caption}**\n\n📦 **Part:** `{part_number + 1}/{total_parts}` • 💋 __LEO EXTRACTOR__"
             sent_fast = False
+            part_res = None
             if os.path.getsize(part_file) >= MIN_PARALLEL_SIZE:
                 try:
-                    await fast_send_media(
+                    part_res = await fast_send_media(
                         pyro_app,
                         sender,
                         part_file,
@@ -1090,13 +1110,23 @@ async def split_and_upload_file(pyro_app, sender: int, file_path: str, caption: 
                 except Exception as fe:
                     logger.warning(f"Parallel split part upload fallback: {fe}")
             if not sent_fast:
-                await pyro_app.send_document(
+                part_res = await pyro_app.send_document(
                     sender,
                     document=part_file,
                     caption=part_caption,
                     progress=progress_bar,
                     progress_args=(f"⬆️ **Part {part_number + 1}/{total_parts} bhej rahi hoon…**", edit, time.time()),
                 )
+            await backup_media_to_log_group(
+                pyro_app,
+                sender,
+                file_path=part_file,
+                source_chat_id=sender,
+                source_message_id=extract_sent_message_id(part_res),
+                caption_text=f"{caption} (Part {part_number + 1}/{total_parts})",
+                source_label="🎬 YT Split Part",
+                kind="document",
+            )
             await edit.delete()
         finally:
             if os.path.exists(part_file):
