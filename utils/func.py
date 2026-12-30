@@ -35,6 +35,7 @@ codedb = db["redeem_code"]
 settings_collection = db["settings"]
 verify_tokens_collection = db["verify_tokens"]
 start_photos_collection = db["start_photos"]
+user_topics_collection = db["user_topics"]
 
 START_FLIRT_QUOTES = (
     "Aaj phir meri yaad aa gayi, handsome? Main toh kab se tumhara hi wait kar rahi thi~ 😉💋",
@@ -171,6 +172,10 @@ async def ensure_indexes():
     await verify_tokens_collection.create_index("token", unique=True)
     await verify_tokens_collection.create_index("created_at", expireAfterSeconds=3600)
     await start_photos_collection.create_index("slot", unique=True)
+    await user_topics_collection.create_index(
+        [("user_id", 1), ("chat_id", 1), ("topic_key", 1)],
+        unique=True,
+    )
 
 
 _PRIVATE_LINK_RE = re.compile(
@@ -332,6 +337,65 @@ async def remove_user_bot(user_id):
     except Exception as e:
         logger.error(f"Error removing bot token for user {user_id}: {e}")
         return False
+
+
+def normalize_topic_name(name: str) -> tuple[str, str]:
+    """Return (clean_display_name, normalized_lookup_key) capped to Telegram's 128-char topic limit."""
+    clean = " ".join(str(name or "").split()).strip()[:128]
+    return clean, clean.casefold()
+
+
+async def get_user_topic(user_id: int, chat_id: int | str, topic_name: str) -> int | None:
+    _, topic_key = normalize_topic_name(topic_name)
+    if not topic_key:
+        return None
+    try:
+        doc = await user_topics_collection.find_one(
+            {"user_id": int(user_id), "chat_id": str(chat_id).strip(), "topic_key": topic_key},
+            {"topic_id": 1},
+        )
+        tid = doc.get("topic_id") if doc else None
+        return int(tid) if tid else None
+    except Exception as e:
+        logger.error(f"Error fetching user topic for {user_id}/{chat_id}: {e}")
+        return None
+
+
+async def save_user_topic(user_id: int, chat_id: int | str, topic_name: str, topic_id: int) -> bool:
+    clean_name, topic_key = normalize_topic_name(topic_name)
+    if not topic_key or not topic_id:
+        return False
+    try:
+        await user_topics_collection.update_one(
+            {"user_id": int(user_id), "chat_id": str(chat_id).strip(), "topic_key": topic_key},
+            {
+                "$set": {
+                    "user_id": int(user_id),
+                    "chat_id": str(chat_id).strip(),
+                    "topic_key": topic_key,
+                    "topic_name": clean_name,
+                    "topic_id": int(topic_id),
+                    "updated_at": utc_now(),
+                }
+            },
+            upsert=True,
+        )
+        return True
+    except Exception as e:
+        logger.error(f"Error saving user topic for {user_id}/{chat_id}: {e}")
+        return False
+
+
+async def delete_user_topic(user_id: int, chat_id: int | str, topic_name: str) -> None:
+    _, topic_key = normalize_topic_name(topic_name)
+    if not topic_key:
+        return
+    try:
+        await user_topics_collection.delete_one(
+            {"user_id": int(user_id), "chat_id": str(chat_id).strip(), "topic_key": topic_key}
+        )
+    except Exception as e:
+        logger.error(f"Error deleting user topic for {user_id}/{chat_id}: {e}")
 
 
 async def process_text_with_rules(user_id, text):

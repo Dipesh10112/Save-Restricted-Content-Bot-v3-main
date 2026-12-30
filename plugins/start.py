@@ -2,6 +2,7 @@
 # Licensed under the GNU General Public License v3.0.
 # See LICENSE file in the repository root for full license text.
 
+import html
 import secrets
 from shared_client import app
 from pyrogram import filters
@@ -101,6 +102,7 @@ async def set_commands_cmd(_, message):
         BotCommand("settings", "🎀 Mere saath settings sajao"),
         BotCommand("plan", "💎 Mere VIP plans dekho"),
         BotCommand("refer", "🎁 Doston ko bulao aur VIP paao"),
+        BotCommand("id", "🆔 Apna User / Chat / Topic ID jaano"),
         BotCommand("terms", "📜 Meri chhoti si shartein"),
         BotCommand("help", "💌 Meri help guide kholo"),
         BotCommand("ban", "🚫 User ban karo (Owner)"),
@@ -167,7 +169,8 @@ help_pages = [
         "14. <b>/status</b> — Apna login, custom bot &amp; VIP status dekho 💖\n"
         "15. <b>/plan</b> — Mere VIP &amp; Free plans check karo 💎\n"
         "16. <b>/refer</b> — Doston ko invite karke free VIP kamao 🎁\n"
-        "17. <b>/terms</b> — Meri chhoti si shartein padho 📜\n"
+        "17. <b>/id</b> — Apna User ID, Chat ID &amp; Forum Topic ID nikaalo 🆔\n"
+        "18. <b>/terms</b> — Meri chhoti si shartein padho 📜\n"
         "💡 <i>Tip: Seedha Telegram link ya YT/Insta link bhej do — main khud samajh jaungi 😉</i>"
         "</blockquote>\n\n"
         "👑 <b>Boss Only Commands:</b>\n"
@@ -221,6 +224,49 @@ async def send_or_edit_help_page(_, message, page_number, edit=False):
             reply_to_message_id=message.id,
             pyro_message=message,
         )
+
+
+@app.on_message(filters.command("id"))
+async def id_cmd(_, message):
+    chat = message.chat
+    user = message.from_user
+    thread_id = getattr(message, "message_thread_id", None)
+
+    lines = [
+        "🆔 <b>Tumhari IDs Ready Hain, Cutie~</b> ✨",
+        "<i>┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄</i>",
+    ]
+    if user:
+        lines.append(f"👤 <b>Your User ID:</b> <code>{user.id}</code>")
+    chat_title = getattr(chat, "title", None)
+    if chat_title:
+        lines.append(f"💬 <b>Chat:</b> {html.escape(chat_title)}")
+    lines.append(f"🆔 <b>Chat ID:</b> <code>{chat.id}</code>")
+
+    if thread_id:
+        lines.append(f"🧵 <b>Topic ID:</b> <code>{thread_id}</code>")
+        lines.append(f"📌 <b>Set Chat ID Format:</b> <code>{chat.id}/{thread_id}</code>")
+
+    reply = message.reply_to_message
+    if reply:
+        if reply.from_user:
+            lines.append(f"↩️ <b>Replied User ID:</b> <code>{reply.from_user.id}</code>")
+        fwd_chat = getattr(reply, "forward_from_chat", None)
+        fwd_user = getattr(reply, "forward_from", None)
+        fwd_origin = getattr(reply, "forward_origin", None)
+        if not fwd_chat and fwd_origin is not None:
+            fwd_chat = getattr(fwd_origin, "chat", None) or getattr(fwd_origin, "sender_chat", None)
+        if not fwd_user and fwd_origin is not None:
+            fwd_user = getattr(fwd_origin, "sender_user", None)
+        if fwd_chat:
+            fwd_title = getattr(fwd_chat, "title", None) or ""
+            label = f" ({html.escape(fwd_title)})" if fwd_title else ""
+            lines.append(f"📨 <b>Forwarded Chat ID:</b> <code>{fwd_chat.id}</code>{label}")
+        elif fwd_user:
+            lines.append(f"📨 <b>Forwarded User ID:</b> <code>{fwd_user.id}</code>")
+
+    lines.append("\n<i>💡 Kisi channel/group ki message yahan forward karke reply mein /id bhejo uska Chat ID nikalne ke liye~</i>")
+    await message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
 
 @app.on_message(filters.command("help"))

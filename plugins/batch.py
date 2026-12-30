@@ -4,6 +4,7 @@
 
 import asyncio
 import html
+import inspect
 import json
 import math
 import os
@@ -14,6 +15,7 @@ import tempfile
 import time
 import zipfile
 from typing import Dict, Any, Optional
+import aiohttp
 from pyrogram import Client, filters, raw
 from pyrogram.enums import ParseMode
 from pyrogram.errors import FloodWait
@@ -32,16 +34,20 @@ from utils.fast_transfer import (
 from utils.func import (
     E,
     backup_media_to_log_group,
+    delete_user_topic,
     get_bot_settings,
     get_shortener_config,
     get_ui_config,
     get_user_access_tier,
     get_user_data,
     get_user_data_key,
+    get_user_topic,
     get_video_metadata,
     maybe_watermark_video_thumb,
+    normalize_topic_name,
     process_text_with_rules,
     remember_user_profile,
+    save_user_topic,
     screenshot,
     thumbnail,
 )
@@ -51,7 +57,7 @@ from plugins.settings import rename_file, active_conversations as settings_convs
 from plugins.shortener import require_verified_or_prompt
 from utils.custom_filters import login_in_progress
 from utils.encrypt import dcs
-from utils.ui import STYLE_DANGER, btn, edit_styled_message, send_styled_message
+from utils.ui import STYLE_DANGER, STYLE_PRIMARY, btn, edit_styled_message, send_styled_message
 
 
 Z, P, UB, UC, emp = {}, {}, {}, {}, {}
@@ -75,7 +81,7 @@ IGNORED_COMMANDS = [
     'encrypt', 'decrypt', 'keys', 'setbot', 'rembot', 'help',
     'plan', 'terms', 'settings', 'status', 'stats', 'add', 'rem',
     'dl', 'adl', 'myplan', 'genkeys', 'shortener', 'verifyconfig', 'admin', 'adminsettings',
-    'refer', 'ban', 'unban', 'broadcast',
+    'refer', 'ban', 'unban', 'broadcast', 'id',
 ]
 
 
@@ -374,33 +380,159 @@ async def prog(c, t, C, h, m, st, action="Processing", fast_mode=False):
             P_LAST_EDIT.pop(m, None)
 
 
+_THREAD_KW_CACHE: dict[Any, bool] = {}
+
+
+def _thread_kw(fn, thread_id: int | None) -> dict:
+    """Use message_thread_id when supported by Pyrogram/Pyrofork, else fall back to reply_to_message_id."""
+    if not thread_id:
+        return {}
+    supports_thread = _THREAD_KW_CACHE.get(fn)
+    if supports_thread is None:
+        try:
+            supports_thread = "message_thread_id" in inspect.signature(fn).parameters
+        except Exception:
+            supports_thread = False
+        _THREAD_KW_CACHE[fn] = supports_thread
+    if supports_thread:
+        return {"message_thread_id": int(thread_id)}
+    return {"reply_to_message_id": int(thread_id)}
+
+
+def _parse_chat_target(cfg_chat) -> tuple[int | None, int | None]:
+    """Parse user chat_id ('-100123' or '-100123/12') into (base_chat_id, topic_id)."""
+    if not cfg_chat:
+        return None, None
+    cfg_str = str(cfg_chat).strip()
+    if not cfg_str:
+        return None, None
+    if '/' in cfg_str:
+        parts = cfg_str.split('/', 1)
+        base = parts[0].strip()
+        topic = parts[1].strip()
+        return (
+            int(base) if re.match(r'^-?\d+$', base) else None,
+            int(topic) if topic.isdigit() else None,
+        )
+    return (int(cfg_str) if re.match(r'^-?\d+$', cfg_str) else None), None
+
+
+async def _user_bot_api_post(bot_token: str, method: str, payload: dict) -> tuple[bool, Any, str]:
+    token = (bot_token or "").strip()
+    if not token:
+        return False, None, "custom bot token missing"
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    timeout = aiohttp.ClientTimeout(total=15)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(url, json=payload) as resp:
+                data = await resp.json(content_type=None)
+        if isinstance(data, dict) and data.get("ok"):
+            return True, data.get("result"), ""
+        return False, data, str((data or {}).get("description") or "unknown_error")
+    except Exception as e:
+        return False, None, str(e)
+
+
+async def _resolve_batch_target(
+    uid: int,
+    fallback_dm_id: int,
+    topic_name: str,
+    total_msgs: int,
+) -> tuple[int, int | None, str, str]:
+    """Resolve destination (chat_id, topic_id, status, note) for a batch. Never touches admin log group."""
+    cfg_chat = await get_user_data_key(uid, 'chat_id', None)
+    base_chat_id, base_topic_id = _parse_chat_target(cfg_chat)
+    clean_name, _ = normalize_topic_name(topic_name)
+
+    if base_chat_id is None:
+        return fallback_dm_id, None, "dm", ""
+
+    if not clean_name:
+        return base_chat_id, base_topic_id, "none", ""
+
+    if base_chat_id >= 0:
+        return base_chat_id, base_topic_id, "failed", "Configured Chat ID forum group nahi hai"
+
+    bot_token = await get_user_data_key(uid, "bot_token", "")
+    header_text = (
+        f"📚 <b>{html.escape(clean_name)}</b>\n"
+        f"<i>Batch starting ({total_msgs} messages)…</i>"
+    )
+
+    cached_tid = await get_user_topic(uid, base_chat_id, clean_name)
+    if cached_tid:
+        ok, _res, desc = await _user_bot_api_post(
+            bot_token,
+            "sendMessage",
+            {
+                "chat_id": base_chat_id,
+                "message_thread_id": int(cached_tid),
+                "text": header_text,
+                "parse_mode": "HTML",
+            },
+        )
+        if ok:
+            return base_chat_id, int(cached_tid), "reused", ""
+        low = desc.lower()
+        if any(k in low for k in ("thread not found", "topic_deleted", "topic deleted", "message_thread_id")):
+            await delete_user_topic(uid, base_chat_id, clean_name)
+        else:
+            return base_chat_id, base_topic_id, "failed", desc
+
+    ok, res, desc = await _user_bot_api_post(
+        bot_token,
+        "createForumTopic",
+        {
+            "chat_id": base_chat_id,
+            "name": clean_name,
+        },
+    )
+    if ok and isinstance(res, dict) and res.get("message_thread_id"):
+        new_tid = int(res["message_thread_id"])
+        await save_user_topic(uid, base_chat_id, clean_name, new_tid)
+        await _user_bot_api_post(
+            bot_token,
+            "sendMessage",
+            {
+                "chat_id": base_chat_id,
+                "message_thread_id": new_tid,
+                "text": header_text,
+                "parse_mode": "HTML",
+            },
+        )
+        return base_chat_id, new_tid, "created", ""
+
+    return base_chat_id, base_topic_id, "failed", desc
+
+
 async def send_direct(c, m, tcid, ft=None, rtmid=None):
     try:
         if m.video:
             await c.send_video(
                 tcid, m.video.file_id, caption=ft,
                 duration=m.video.duration, width=m.video.width, height=m.video.height,
-                reply_to_message_id=rtmid
+                **_thread_kw(c.send_video, rtmid)
             )
         elif m.video_note:
-            await c.send_video_note(tcid, m.video_note.file_id, reply_to_message_id=rtmid)
+            await c.send_video_note(tcid, m.video_note.file_id, **_thread_kw(c.send_video_note, rtmid))
         elif m.voice:
-            await c.send_voice(tcid, m.voice.file_id, reply_to_message_id=rtmid)
+            await c.send_voice(tcid, m.voice.file_id, **_thread_kw(c.send_voice, rtmid))
         elif m.sticker:
-            await c.send_sticker(tcid, m.sticker.file_id, reply_to_message_id=rtmid)
+            await c.send_sticker(tcid, m.sticker.file_id, **_thread_kw(c.send_sticker, rtmid))
         elif m.audio:
             await c.send_audio(
                 tcid, m.audio.file_id, caption=ft,
                 duration=m.audio.duration, performer=m.audio.performer, title=m.audio.title,
-                reply_to_message_id=rtmid
+                **_thread_kw(c.send_audio, rtmid)
             )
         elif m.photo:
             photo_id = m.photo.file_id if hasattr(m.photo, 'file_id') else m.photo[-1].file_id
-            await c.send_photo(tcid, photo_id, caption=ft, reply_to_message_id=rtmid)
+            await c.send_photo(tcid, photo_id, caption=ft, **_thread_kw(c.send_photo, rtmid))
         elif m.document:
             await c.send_document(
                 tcid, m.document.file_id, caption=ft,
-                file_name=m.document.file_name, reply_to_message_id=rtmid
+                file_name=m.document.file_name, **_thread_kw(c.send_document, rtmid)
             )
         else:
             return False
@@ -853,7 +985,7 @@ async def _upload_local_media(
                                 supports_streaming=True,
                             )
                         ],
-                        reply_to_message_id=rtmid,
+                        message_thread_id=rtmid,
                         progress=prog, progress_args=up_args,
                         workers=workers,
                         prepared_caption=(cap_text, cap_raw_entities),
@@ -865,7 +997,7 @@ async def _upload_local_media(
                 await _send_with_safe_caption(
                     lambda kw: c.send_video(
                         tcid, video=file_path, thumb=vid_thumb, width=w, height=h, duration=dur,
-                        progress=prog, progress_args=up_args, reply_to_message_id=rtmid, **kw
+                        progress=prog, progress_args=up_args, **_thread_kw(c.send_video, rtmid), **kw
                     ),
                     cap_text,
                     cap_type_entities,
@@ -874,13 +1006,13 @@ async def _upload_local_media(
             backup_kind = "video_note"
             await _call_with_floodwait(lambda: c.send_video_note(
                 tcid, video_note=file_path, progress=prog,
-                progress_args=up_args, reply_to_message_id=rtmid
+                progress_args=up_args, **_thread_kw(c.send_video_note, rtmid)
             ))
         elif kind == "voice":
             backup_kind = "voice"
             await _send_with_safe_caption(
                 lambda kw: c.send_voice(
-                    tcid, file_path, progress=prog, progress_args=up_args, reply_to_message_id=rtmid, **kw
+                    tcid, file_path, progress=prog, progress_args=up_args, **_thread_kw(c.send_voice, rtmid), **kw
                 ),
                 cap_text,
                 cap_type_entities,
@@ -900,7 +1032,7 @@ async def _upload_local_media(
                                 performer=meta.get("performer"),
                             )
                         ],
-                        reply_to_message_id=rtmid,
+                        message_thread_id=rtmid,
                         progress=prog, progress_args=up_args,
                         workers=workers,
                         prepared_caption=(cap_text, cap_raw_entities),
@@ -912,7 +1044,7 @@ async def _upload_local_media(
                 await _send_with_safe_caption(
                     lambda kw: c.send_audio(
                         tcid, audio=file_path, thumb=th, progress=prog,
-                        progress_args=up_args, reply_to_message_id=rtmid, **kw
+                        progress_args=up_args, **_thread_kw(c.send_audio, rtmid), **kw
                     ),
                     cap_text,
                     cap_type_entities,
@@ -923,7 +1055,7 @@ async def _upload_local_media(
                 await _send_with_safe_caption(
                     lambda kw: c.send_photo(
                         tcid, photo=file_path, progress=prog,
-                        progress_args=up_args, reply_to_message_id=rtmid, **kw
+                        progress_args=up_args, **_thread_kw(c.send_photo, rtmid), **kw
                     ),
                     cap_text,
                     cap_type_entities,
@@ -935,7 +1067,7 @@ async def _upload_local_media(
                 await _send_with_safe_caption(
                     lambda kw: c.send_document(
                         tcid, document=file_path, thumb=th, progress=prog,
-                        progress_args=up_args, reply_to_message_id=rtmid, **kw
+                        progress_args=up_args, **_thread_kw(c.send_document, rtmid), **kw
                     ),
                     cap_text,
                     cap_type_entities,
@@ -947,7 +1079,7 @@ async def _upload_local_media(
                 try:
                     await _call_with_floodwait(lambda: fast_send_media(
                         c, tcid, file_path, thumb=th,
-                        reply_to_message_id=rtmid,
+                        message_thread_id=rtmid,
                         progress=prog, progress_args=up_args,
                         workers=workers,
                         force_document=True,
@@ -960,7 +1092,7 @@ async def _upload_local_media(
                 await _send_with_safe_caption(
                     lambda kw: c.send_document(
                         tcid, document=file_path, thumb=th, progress=prog,
-                        progress_args=up_args, reply_to_message_id=rtmid, **kw
+                        progress_args=up_args, **_thread_kw(c.send_document, rtmid), **kw
                     ),
                     cap_text,
                     cap_type_entities,
@@ -995,23 +1127,30 @@ async def _upload_local_media(
                     pass
 
 
-async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: int = 8):
+async def process_msg(
+    c,
+    u,
+    m,
+    d,
+    lt,
+    uid,
+    i,
+    fast_mode: bool = False,
+    workers: int = 8,
+    target_override: tuple[int, int | None] | None = None,
+):
     d = int(d)
     f = None
     extract_dir = None
     p = None
     try:
-        cfg_chat = await get_user_data_key(d, 'chat_id', None)
-        tcid = d
-        rtmid = None
-        if cfg_chat:
-            cfg_str = str(cfg_chat).strip()
-            if '/' in cfg_str:
-                parts = cfg_str.split('/', 1)
-                tcid = int(parts[0].strip())
-                rtmid = int(parts[1].strip()) if parts[1].strip() else None
-            else:
-                tcid = int(cfg_str)
+        if target_override is not None:
+            tcid, rtmid = target_override
+        else:
+            cfg_chat = await get_user_data_key(d, 'chat_id', None)
+            base_chat_id, base_topic_id = _parse_chat_target(cfg_chat)
+            tcid = base_chat_id if base_chat_id is not None else d
+            rtmid = base_topic_id
 
         if m.media:
             orig_text = m.caption.markdown if m.caption else ''
@@ -1066,7 +1205,7 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
                     return 'Sent directly 💋'
 
             if m.sticker:
-                await _call_with_floodwait(lambda: c.send_sticker(tcid, m.sticker.file_id, reply_to_message_id=rtmid))
+                await _call_with_floodwait(lambda: c.send_sticker(tcid, m.sticker.file_id, **_thread_kw(c.send_sticker, rtmid)))
                 return 'Sent 💋'
 
             st = time.time()
@@ -1232,7 +1371,7 @@ async def process_msg(c, u, m, d, lt, uid, i, fast_mode: bool = False, workers: 
             user_cap = await get_user_data_key(d, 'caption', '')
             ft = f'{proc_text}\n\n{user_cap}' if proc_text and user_cap else (user_cap or proc_text)
             await _call_with_floodwait(
-                lambda: c.send_message(tcid, text=ft or m.text.markdown, reply_to_message_id=rtmid)
+                lambda: c.send_message(tcid, text=ft or m.text.markdown, **_thread_kw(c.send_message, rtmid))
             )
             return 'Sent 💋'
 
@@ -1505,6 +1644,271 @@ async def batch_stop_callback(c, callback_query):
             pass
 
 
+@X.on_callback_query(filters.regex(r"^batch_topic_skip:(\d+)$"))
+async def batch_topic_skip_callback(c, callback_query):
+    if not callback_query.from_user:
+        return
+    uid = callback_query.from_user.id
+    target_uid = int(callback_query.matches[0].group(1))
+    if uid != target_uid:
+        await callback_query.answer("🙈 Arre naughty, yeh kisi aur ka batch hai~", show_alert=True)
+        return
+
+    state = Z.get(uid)
+    if not state or state.get('step') != 'topic_name':
+        await callback_query.answer("😉 Yeh step expire ho chuka hai, cutie~", show_alert=True)
+        return
+
+    state['step'] = 'process'
+    origin_msg = state.get('origin_msg') or callback_query.message
+    await callback_query.answer("⏭ Topic skipped! Batch shuru kar rahi hoon~")
+    if callback_query.message:
+        try:
+            await callback_query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+
+    tier = await get_user_access_tier(uid)
+    is_prem = tier in ("owner", "premium")
+    tier_key = "premium" if is_prem else "freemium"
+    settings = await get_bot_settings()
+    fast_mode = bool(settings.get(f"{tier_key}_fast", is_prem))
+    workers = int(settings.get(f"{tier_key}_workers", 8 if is_prem else 1))
+    await _execute_batch(
+        c, origin_msg, uid,
+        topic_name="", is_prem=is_prem, tier_key=tier_key,
+        settings=settings, fast_mode=fast_mode, workers=workers,
+    )
+
+
+async def _execute_batch(
+    c,
+    m,
+    uid: int,
+    *,
+    topic_name: str,
+    is_prem: bool,
+    tier_key: str,
+    settings: dict,
+    fast_mode: bool,
+    workers: int,
+) -> None:
+    state = Z.get(uid)
+    if not state:
+        return
+    i, start_id, n, lt = state['cid'], state['sid'], state['num'], state['lt']
+    clean_topic, _ = normalize_topic_name(topic_name)
+    success = 0
+    empty_count = 0
+    unsupported_count = 0
+    oversize_count = 0
+    failed_count = 0
+    cancelled = False
+    last_note = ''
+    batch_delay = float(settings.get(f"{tier_key}_delay", 0.5 if is_prem else 10.0))
+    mode_badge = f"⚡ Turbo ({workers}x)" if fast_mode else ("Premium 💎" if is_prem else "Freemium 🌸")
+    ui_cfg = await get_ui_config()
+    brand_name = html.escape(str(ui_cfg.get("bot_name") or "LEO EXTRACTOR"))
+    stop_rows = [[btn("🛑 Stop Batch", callback_data=f"batch_stop:{uid}", style=STYLE_DANGER)]]
+
+    def _format_breakdown_html() -> str:
+        parts = []
+        if empty_count:
+            parts.append(f"👻 <b>Empty/Deleted:</b> <code>{empty_count}</code>")
+        if unsupported_count:
+            parts.append(f"🧩 <b>Unsupported:</b> <code>{unsupported_count}</code>")
+        if oversize_count:
+            parts.append(f"📦 <b>&gt;2GB:</b> <code>{oversize_count}</code>")
+        if failed_count:
+            parts.append(f"⚠️ <b>Failed:</b> <code>{failed_count}</code>")
+        return ("  •  ".join(parts) + "\n") if parts else ""
+
+    def _format_breakdown_md() -> str:
+        parts = []
+        if empty_count:
+            parts.append(f"👻 **Empty/Deleted:** `{empty_count}`")
+        if unsupported_count:
+            parts.append(f"🧩 **Unsupported:** `{unsupported_count}`")
+        if oversize_count:
+            parts.append(f"📦 **>2GB:** `{oversize_count}`")
+        if failed_count:
+            parts.append(f"⚠️ **Failed:** `{failed_count}`")
+        return ("  •  ".join(parts) + "\n") if parts else ""
+
+    topic_line_html = f"📚 <b>Course/Batch:</b> <code>{html.escape(clean_topic)}</code>\n" if clean_topic else ""
+    topic_line_md = f"📚 **Course/Batch:** `{clean_topic}`\n" if clean_topic else ""
+
+    pt_sent = await send_styled_message(
+        m.chat.id,
+        f"🌸 <b>{brand_name}</b> • <code>{html.escape(mode_badge)}</code>\n"
+        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+        f"{topic_line_html}"
+        f"💋 <i>Chalo jaan, <code>{n}</code> messages ki pyaari si batch shuru kar rahi hoon…</i>",
+        rows=stop_rows,
+        parse_mode="HTML",
+        reply_to_message_id=m.id,
+        pyro_client=c,
+    )
+    pt_id = pt_sent["message_id"] if isinstance(pt_sent, dict) else getattr(pt_sent, "id", None)
+
+    ubot = await get_ubot(uid, fast_mode=fast_mode, workers=workers)
+    uc = await get_uclient(uid, fast_mode=fast_mode, workers=workers)
+
+    if not uc or not ubot:
+        await _edit_batch_card(
+            c,
+            m.chat.id,
+            pt_id,
+            "🔑 <b>Cutie, setup adhoora hai!</b> Pehle <code>/login</code> aur <code>/setbot</code> dono kar lo na~",
+            clear_markup=True,
+        )
+        Z.pop(uid, None)
+        return
+
+    if is_user_active(uid):
+        await _edit_batch_card(
+            c,
+            m.chat.id,
+            pt_id,
+            "😉 <b>Ek task pehle se chal raha hai, jaan~</b>",
+            clear_markup=True,
+        )
+        Z.pop(uid, None)
+        return
+
+    tcid, rtmid, topic_status, topic_err = await _resolve_batch_target(uid, m.chat.id, clean_topic, n)
+    target_override = (tcid, rtmid)
+    topic_note_html = ""
+    if topic_status == "created":
+        topic_note_html = f"🧵 <b>Topic Created:</b> <code>{html.escape(clean_topic)}</code>\n"
+    elif topic_status == "reused":
+        topic_note_html = f"♻️ <b>Topic Reused:</b> <code>{html.escape(clean_topic)}</code>\n"
+    elif topic_status == "failed" and clean_topic:
+        short_err = html.escape(str(topic_err or "unknown error")[:80])
+        topic_note_html = f"⚠️ <b>Topic nahi ban saka:</b> <code>{short_err}</code> <i>(files Chat ID pe bhej rahi hoon)</i>\n"
+
+    await add_active_batch(uid, {
+        "total": n,
+        "current": 0,
+        "success": 0,
+        "cancel_requested": False,
+        "progress_message_id": pt_id,
+    })
+
+    last_ui_edit = 0.0
+    try:
+        for j in range(n):
+            if should_cancel(uid):
+                cancelled = True
+                await _edit_batch_card(
+                    c,
+                    m.chat.id,
+                    pt_id,
+                    f"🛑 <b>Batch Rok Diya, Jaan~</b> (<code>{html.escape(mode_badge)}</code>)\n"
+                    f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                    f"{topic_line_html}"
+                    f"📦 <b>Progress:</b> <code>{j}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
+                    f"{_format_breakdown_html()}",
+                    clear_markup=True,
+                )
+                break
+
+            await update_batch_progress(uid, j + 1, success)
+            now_mono = time.monotonic()
+            if j == 0 or (j + 1) == n or (now_mono - last_ui_edit) >= 2.0:
+                last_ui_edit = now_mono
+                note_line = f"{last_note}\n" if last_note else ""
+                await _edit_batch_card(
+                    c,
+                    m.chat.id,
+                    pt_id,
+                    f"🌸 <b>{brand_name}</b> • <code>{html.escape(mode_badge)}</code>\n"
+                    f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                    f"{topic_line_html}"
+                    f"{topic_note_html}"
+                    f"📦 <b>Batch:</b> <code>{j + 1}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
+                    f"{_format_breakdown_html()}"
+                    f"{note_line}"
+                    f"<blockquote>Sirf tumhare liye mehnat kar rahi hoon, cutie~ 😘</blockquote>",
+                    rows=stop_rows,
+                )
+
+            mid = int(start_id) + j
+            try:
+                msg = await get_msg(ubot, uc, i, mid, lt, fast_mode=fast_mode)
+                if msg:
+                    res = await process_msg(
+                        ubot,
+                        uc,
+                        msg,
+                        m.chat.id,
+                        lt,
+                        uid,
+                        i,
+                        fast_mode=fast_mode,
+                        workers=workers,
+                        target_override=target_override,
+                    )
+                    if res == 'Cancelled':
+                        cancelled = True
+                        await _edit_batch_card(
+                            c,
+                            m.chat.id,
+                            pt_id,
+                            f"🛑 <b>Batch Rok Diya, Jaan~</b> (<code>{html.escape(mode_badge)}</code>)\n"
+                            f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                            f"{topic_line_html}"
+                            f"📦 <b>Progress:</b> <code>{j + 1}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
+                            f"{_format_breakdown_html()}",
+                            clear_markup=True,
+                        )
+                        break
+                    if 'Done' in res or 'Copied' in res or 'Sent' in res or 'Extracted' in res:
+                        success += 1
+                        last_note = ''
+                    elif res == 'Unsupported message.':
+                        unsupported_count += 1
+                    elif res == 'Oversize':
+                        oversize_count += 1
+                    else:
+                        failed_count += 1
+                        last_note = f"⚠️ <b>Note ({j + 1}/{n}):</b> <code>{html.escape(str(res)[:40])}</code>"
+                else:
+                    empty_count += 1
+            except Exception as e:
+                failed_count += 1
+                last_note = f"🥺 <b>Error ({j + 1}/{n}):</b> <code>{html.escape(str(e)[:40])}</code>"
+
+            if j + 1 < n:
+                await asyncio.sleep(batch_delay)
+
+        if not cancelled:
+            await _edit_batch_card(
+                c,
+                m.chat.id,
+                pt_id,
+                f"✅ <b>Batch Poori Ho Gayi!</b> • <code>{html.escape(mode_badge)}</code>\n"
+                f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
+                f"{topic_line_html}"
+                f"{topic_note_html}"
+                f"📦 <b>Processed:</b> <code>{n}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
+                f"{_format_breakdown_html()}",
+                clear_markup=True,
+            )
+            await m.reply_text(
+                f'💋 **Lo Jaan, Tumhara Saara Kaam Ho Gaya!** ✨\n'
+                f'┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n'
+                f'{topic_line_md}'
+                f'🎫 **Mode:** `{mode_badge}`\n'
+                f'💖 **Saved:** `{success}/{n}`\n'
+                f'{_format_breakdown_md()}\n'
+                f'__Kaisa laga mera jaadu? Aur chahiye toh bas bolo, handsome~__ 😘'
+            )
+    finally:
+        await remove_active_batch(uid)
+        Z.pop(uid, None)
+
+
 @X.on_message(filters.command(['cancel', 'stop']) & filters.private)
 async def cancel_cmd(c, m):
     if not m.from_user:
@@ -1601,183 +2005,73 @@ async def text_handler(c, m):
             await m.reply_text(f'🙈 **Itni bechaini?** Count `{count}` hai par tumhari {tier_label} limit sirf `{maxlimit}` hai, cutie~')
             return
 
-        Z[uid].update({'step': 'process', 'did': m.chat.id, 'num': count})
-        i, start_id, n, lt = Z[uid]['cid'], Z[uid]['sid'], Z[uid]['num'], Z[uid]['lt']
-        success = 0
-        empty_count = 0
-        unsupported_count = 0
-        oversize_count = 0
-        failed_count = 0
-        cancelled = False
-        last_note = ''
-        batch_delay = float(settings.get(f"{tier_key}_delay", 0.5 if is_prem else 10.0))
-        mode_badge = f"⚡ Turbo ({workers}x)" if fast_mode else ("Premium 💎" if is_prem else "Freemium 🌸")
-        ui_cfg = await get_ui_config()
-        brand_name = html.escape(str(ui_cfg.get("bot_name") or "LEO EXTRACTOR"))
-        stop_rows = [[btn("🛑 Stop Batch", callback_data=f"batch_stop:{uid}", style=STYLE_DANGER)]]
+        cfg_chat = await get_user_data_key(uid, 'chat_id', None)
+        base_chat_id, _base_topic_id = _parse_chat_target(cfg_chat)
+        if base_chat_id is not None and base_chat_id < 0:
+            topic_hint = (
+                f"Apna <b>Course / Batch Name</b> bhejo — main tumhare group (<code>{base_chat_id}</code>) "
+                f"mein usi naam se <b>Forum Topic</b> bana kar saari files wahin paste kar doongi~ ✨\n\n"
+                f"<blockquote>ℹ️ Group mein <b>Topics ON</b> aur bot ko <b>Manage Topics</b> admin right hona chahiye. "
+                f"Same name dubara doge toh purana topic reuse hoga!</blockquote>"
+            )
+        elif base_chat_id is not None:
+            topic_hint = (
+                f"Apna optional <b>Course / Batch Name</b> bhejo (batch header ke liye) ya <b>Skip</b> dabao~ ✨\n\n"
+                f"<blockquote>ℹ️ Automatic Topic sirf Forum Supergroup (<code>-100...</code>) mein banta hai.</blockquote>"
+            )
+        else:
+            topic_hint = (
+                "Apna optional <b>Course / Batch Name</b> bhejo ya <b>Skip</b> dabao~ ✨\n\n"
+                "<blockquote>💡 <b>Tip:</b> <code>/settings</code> → <b>Set Chat ID</b> mein apna Forum Group ID add karo "
+                "taaki usi naam se automatic Topic ban sake!</blockquote>"
+            )
 
-        def _format_breakdown_html() -> str:
-            parts = []
-            if empty_count:
-                parts.append(f"👻 <b>Empty/Deleted:</b> <code>{empty_count}</code>")
-            if unsupported_count:
-                parts.append(f"🧩 <b>Unsupported:</b> <code>{unsupported_count}</code>")
-            if oversize_count:
-                parts.append(f"📦 <b>&gt;2GB:</b> <code>{oversize_count}</code>")
-            if failed_count:
-                parts.append(f"⚠️ <b>Failed:</b> <code>{failed_count}</code>")
-            return ("  •  ".join(parts) + "\n") if parts else ""
-
-        def _format_breakdown_md() -> str:
-            parts = []
-            if empty_count:
-                parts.append(f"👻 **Empty/Deleted:** `{empty_count}`")
-            if unsupported_count:
-                parts.append(f"🧩 **Unsupported:** `{unsupported_count}`")
-            if oversize_count:
-                parts.append(f"📦 **>2GB:** `{oversize_count}`")
-            if failed_count:
-                parts.append(f"⚠️ **Failed:** `{failed_count}`")
-            return ("  •  ".join(parts) + "\n") if parts else ""
-
-        pt_sent = await send_styled_message(
+        topic_prompt = await send_styled_message(
             m.chat.id,
-            f"🌸 <b>{brand_name}</b> • <code>{html.escape(mode_badge)}</code>\n"
+            f"📚 <b>Course / Batch Name (Optional)</b>\n"
             f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
-            f"💋 <i>Chalo jaan, <code>{n}</code> messages ki pyaari si batch shuru kar rahi hoon…</i>",
-            rows=stop_rows,
+            f"📦 <b>Messages:</b> <code>{count}</code>\n\n"
+            f"{topic_hint}\n\n"
+            f"<i>(Skip karne ke liye <code>skip</code> type karo ya niche button dabao, cutie~)</i>",
+            rows=[
+                [
+                    btn("⏭ Skip", callback_data=f"batch_topic_skip:{uid}", style=STYLE_PRIMARY),
+                    btn("🛑 Cancel", callback_data=f"batch_stop:{uid}", style=STYLE_DANGER),
+                ]
+            ],
             parse_mode="HTML",
             reply_to_message_id=m.id,
             pyro_client=c,
         )
-        pt_id = pt_sent["message_id"] if isinstance(pt_sent, dict) else getattr(pt_sent, "id", None)
-
-        uc = await get_uclient(uid, fast_mode=fast_mode, workers=workers)
-        ubot = UB.get(uid)
-
-        if not uc or not ubot:
-            await _edit_batch_card(
-                c,
-                m.chat.id,
-                pt_id,
-                "🔑 <b>Cutie, setup adhoora hai!</b> Pehle <code>/login</code> aur <code>/setbot</code> dono kar lo na~",
-                clear_markup=True,
-            )
-            Z.pop(uid, None)
-            return
-
-        if is_user_active(uid):
-            await _edit_batch_card(
-                c,
-                m.chat.id,
-                pt_id,
-                "😉 <b>Ek task pehle se chal raha hai, jaan~</b>",
-                clear_markup=True,
-            )
-            Z.pop(uid, None)
-            return
-
-        await add_active_batch(uid, {
-            "total": n,
-            "current": 0,
-            "success": 0,
-            "cancel_requested": False,
-            "progress_message_id": pt_id,
+        topic_prompt_id = (
+            topic_prompt["message_id"]
+            if isinstance(topic_prompt, dict)
+            else getattr(topic_prompt, "id", None)
+        )
+        Z[uid].update({
+            'step': 'topic_name',
+            'did': m.chat.id,
+            'num': count,
+            'origin_msg': m,
+            'topic_prompt_id': topic_prompt_id,
         })
+        return
 
-        last_ui_edit = 0.0
-        try:
-            for j in range(n):
-                if should_cancel(uid):
-                    cancelled = True
-                    await _edit_batch_card(
-                        c,
-                        m.chat.id,
-                        pt_id,
-                        f"🛑 <b>Batch Rok Diya, Jaan~</b> (<code>{html.escape(mode_badge)}</code>)\n"
-                        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
-                        f"📦 <b>Progress:</b> <code>{j}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
-                        f"{_format_breakdown_html()}",
-                        clear_markup=True,
-                    )
-                    break
-
-                await update_batch_progress(uid, j + 1, success)
-                now_mono = time.monotonic()
-                if j == 0 or (j + 1) == n or (now_mono - last_ui_edit) >= 2.0:
-                    last_ui_edit = now_mono
-                    note_line = f"{last_note}\n" if last_note else ""
-                    await _edit_batch_card(
-                        c,
-                        m.chat.id,
-                        pt_id,
-                        f"🌸 <b>{brand_name}</b> • <code>{html.escape(mode_badge)}</code>\n"
-                        f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
-                        f"📦 <b>Batch:</b> <code>{j + 1}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
-                        f"{_format_breakdown_html()}"
-                        f"{note_line}"
-                        f"<blockquote>Sirf tumhare liye mehnat kar rahi hoon, cutie~ 😘</blockquote>",
-                        rows=stop_rows,
-                    )
-
-                mid = int(start_id) + j
-                try:
-                    msg = await get_msg(ubot, uc, i, mid, lt, fast_mode=fast_mode)
-                    if msg:
-                        res = await process_msg(
-                            ubot, uc, msg, m.chat.id, lt, uid, i, fast_mode=fast_mode, workers=workers
-                        )
-                        if res == 'Cancelled':
-                            cancelled = True
-                            await _edit_batch_card(
-                                c,
-                                m.chat.id,
-                                pt_id,
-                                f"🛑 <b>Batch Rok Diya, Jaan~</b> (<code>{html.escape(mode_badge)}</code>)\n"
-                                f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
-                                f"📦 <b>Progress:</b> <code>{j + 1}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
-                                f"{_format_breakdown_html()}",
-                                clear_markup=True,
-                            )
-                            break
-                        if 'Done' in res or 'Copied' in res or 'Sent' in res or 'Extracted' in res:
-                            success += 1
-                            last_note = ''
-                        elif res == 'Unsupported message.':
-                            unsupported_count += 1
-                        elif res == 'Oversize':
-                            oversize_count += 1
-                        else:
-                            failed_count += 1
-                            last_note = f"⚠️ <b>Note ({j + 1}/{n}):</b> <code>{html.escape(str(res)[:40])}</code>"
-                    else:
-                        empty_count += 1
-                except Exception as e:
-                    failed_count += 1
-                    last_note = f"🥺 <b>Error ({j + 1}/{n}):</b> <code>{html.escape(str(e)[:40])}</code>"
-
-                if j + 1 < n:
-                    await asyncio.sleep(batch_delay)
-
-            if not cancelled:
-                await _edit_batch_card(
-                    c,
-                    m.chat.id,
-                    pt_id,
-                    f"✅ <b>Batch Poori Ho Gayi!</b> • <code>{html.escape(mode_badge)}</code>\n"
-                    f"┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n"
-                    f"📦 <b>Processed:</b> <code>{n}/{n}</code>  •  💖 <b>Saved:</b> <code>{success}</code>\n"
-                    f"{_format_breakdown_html()}",
-                    clear_markup=True,
-                )
-                await m.reply_text(
-                    f'💋 **Lo Jaan, Tumhara Saara Kaam Ho Gaya!** ✨\n'
-                    f'┄┄┄┄┄┄┄ ✦ ┄┄┄┄┄┄┄\n'
-                    f'🎫 **Mode:** `{mode_badge}`\n'
-                    f'💖 **Saved:** `{success}/{n}`\n'
-                    f'{_format_breakdown_md()}\n'
-                    f'__Kaisa laga mera jaadu? Aur chahiye toh bas bolo, handsome~__ 😘'
-                )
-        finally:
-            await remove_active_batch(uid)
-            Z.pop(uid, None)
+    elif s == 'topic_name':
+        raw_topic = (m.text or '').strip()
+        prompt_id = Z[uid].get('topic_prompt_id')
+        Z[uid]['step'] = 'process'
+        if prompt_id:
+            try:
+                await c.edit_message_reply_markup(m.chat.id, prompt_id, reply_markup=None)
+            except Exception:
+                pass
+        if raw_topic.lower() in {'skip', '-', 'none', 'no', 'n', '⏭ skip'}:
+            topic_name = ""
+        else:
+            topic_name, _ = normalize_topic_name(raw_topic)
+        await _execute_batch(
+            c, m, uid,
+            topic_name=topic_name, is_prem=is_prem, tier_key=tier_key,
+            settings=settings, fast_mode=fast_mode, workers=workers,
+        )
