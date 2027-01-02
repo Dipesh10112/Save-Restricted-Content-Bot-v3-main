@@ -741,12 +741,18 @@ async def fast_send_media(
         cap_text, cap_raw_entities = prepared_caption
     else:
         cap_text, _type_ents, cap_raw_entities = await prepare_caption_payload(client, caption)
-    guessed_mime = mime_type or mimetypes.guess_type(file_path)[0] or "application/octet-stream"
-    thumb_input = await client.save_file(thumb) if (thumb and os.path.exists(thumb)) else None
-
     attrs = list(attributes or [])
     if not any(isinstance(a, raw.types.DocumentAttributeFilename) for a in attrs):
         attrs.append(raw.types.DocumentAttributeFilename(file_name=os.path.basename(file_path)))
+
+    has_video_attr = any(isinstance(a, raw.types.DocumentAttributeVideo) for a in attrs)
+    if mime_type:
+        guessed_mime = mime_type
+    elif has_video_attr and not force_document:
+        guessed_mime = "video/mp4"
+    else:
+        guessed_mime = mimetypes.guess_type(file_path)[0] or "application/octet-stream"
+    thumb_input = await client.save_file(thumb) if (thumb and os.path.exists(thumb)) else None
 
     media = raw.types.InputMediaUploadedDocument(
         file=input_file,

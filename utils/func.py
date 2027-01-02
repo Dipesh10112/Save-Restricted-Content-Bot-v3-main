@@ -7,6 +7,7 @@ import html
 import inspect
 import random
 import secrets
+import shutil
 import tempfile
 import time
 import os
@@ -23,7 +24,7 @@ from config import MONGO_DB as MONGO_URI, DB_NAME, OWNER_ID
 logging.basicConfig(format='%(asctime)s - %(name)s - %(levelname)s - %(message)s', level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-VIDEO_EXTENSIONS = {"mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "mpeg", "mpg", "3gp"}
+VIDEO_EXTENSIONS = {"mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "mpeg", "mpg", "3gp", "m4v", "ogv", "ts", "mts", "m2ts"}
 _METADATA_EXECUTOR = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
 mongo_client = AsyncIOMotorClient(MONGO_URI)
@@ -455,6 +456,85 @@ async def screenshot(video: str, duration: int, sender: str) -> str | None:
         return output_file
     logger.warning(f"FFmpeg screenshot failed: {stderr.decode(errors='ignore').strip()}")
     return None
+
+
+async def ensure_mp4_video(file_path: str) -> tuple[str, bool]:
+    """Losslessly remux non-MP4 video files to faststart .mp4 for playable Telegram streaming.
+
+    Returns (path_to_upload, is_temp_copy). Falls back to (file_path, False) on error or low disk space.
+    """
+    if not file_path or not os.path.isfile(file_path):
+        return file_path, False
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext == ".mp4":
+        return file_path, False
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        return file_path, False
+
+    try:
+        src_size = os.path.getsize(file_path)
+        if src_size <= 0:
+            return file_path, False
+        target_dir = os.path.dirname(os.path.abspath(file_path)) or "."
+        free_bytes = shutil.disk_usage(target_dir).free
+        required_bytes = int(src_size * 1.15) + 16 * 1024 * 1024
+        if free_bytes < required_bytes:
+            logger.warning(f"Skipping MP4 remux due to low disk space ({free_bytes} < {required_bytes})")
+            return file_path, False
+    except Exception as e:
+        logger.warning(f"Disk space check failed before MP4 remux: {e}")
+        return file_path, False
+
+    base, _ = os.path.splitext(file_path)
+    out_path = f"{base}.mp4"
+    if os.path.abspath(out_path) == os.path.abspath(file_path) or os.path.exists(out_path):
+        out_path = f"{base}_{uuid.uuid4().hex[:8]}.mp4"
+
+    attempts = (
+        [
+            ffmpeg_bin, "-y", "-i", file_path,
+            "-map", "0:v:0", "-map", "0:a?",
+            "-c", "copy", "-movflags", "+faststart",
+            out_path,
+        ],
+        [
+            ffmpeg_bin, "-y", "-i", file_path,
+            "-map", "0:v:0", "-map", "0:a?",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart",
+            out_path,
+        ],
+    )
+
+    for cmd in attempts:
+        proc = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await asyncio.wait_for(proc.communicate(), timeout=600)
+            if proc.returncode == 0 and os.path.isfile(out_path) and os.path.getsize(out_path) > 0:
+                return out_path, True
+            err_tail = stderr.decode(errors="ignore").strip()[-240:] if stderr else ""
+            logger.info(f"MP4 remux attempt failed (rc={proc.returncode}) for {os.path.basename(file_path)}: {err_tail}")
+        except Exception as e:
+            if proc is not None:
+                try:
+                    proc.kill()
+                    await proc.wait()
+                except Exception:
+                    pass
+            logger.info(f"MP4 remux attempt exception for {os.path.basename(file_path)}: {e}")
+        if os.path.exists(out_path):
+            try:
+                os.remove(out_path)
+            except Exception:
+                pass
+
+    return file_path, False
 
 
 async def get_video_metadata(file_path):
@@ -1709,6 +1789,7 @@ async def backup_video_to_log_group(
                             file_path,
                             caption={"sections": [(backup_cap, ParseMode.HTML)]},
                             thumb=use_thumb,
+                            mime_type="video/mp4",
                             attributes=[
                                 pyro_raw.types.DocumentAttributeVideo(
                                     duration=max(1, int(duration or 1)),

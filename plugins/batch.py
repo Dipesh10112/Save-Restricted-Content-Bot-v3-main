@@ -35,6 +35,7 @@ from utils.func import (
     E,
     backup_media_to_log_group,
     delete_user_topic,
+    ensure_mp4_video,
     get_bot_settings,
     get_shortener_config,
     get_ui_config,
@@ -68,9 +69,10 @@ P_LAST_EDIT: Dict[int, float] = {}
 ACTIVE_USERS: Dict[str, Any] = {}
 ACTIVE_USERS_FILE = "active_users.json"
 
-VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mkv', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.3gp', '.ogv'}
+VIDEO_EXTENSIONS = {'.mp4', '.avi', '.mkv', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.3gp', '.ogv', '.ts', '.mpeg', '.mpg', '.mts', '.m2ts'}
 AUDIO_EXTENSIONS = {'.mp3', '.wav', '.flac', '.aac', '.ogg', '.wma', '.m4a', '.opus', '.aiff', '.ac3'}
 IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp'}
+ZIP_MIME_TYPES = {"application/zip", "application/x-zip-compressed", "application/x-zip", "multipart/x-zip"}
 MAX_ZIP_FILES = 2000
 MAX_ZIP_EXTRACT_BYTES = 8 * 1024 * 1024 * 1024
 MAX_FLOODWAIT_SLEEP = 60
@@ -512,6 +514,7 @@ async def send_direct(c, m, tcid, ft=None, rtmid=None):
             await c.send_video(
                 tcid, m.video.file_id, caption=ft,
                 duration=m.video.duration, width=m.video.width, height=m.video.height,
+                supports_streaming=True,
                 **_thread_kw(c.send_video, rtmid)
             )
         elif m.video_note:
@@ -549,7 +552,11 @@ def _build_download_name(m) -> str:
     if m.audio:
         return sanitize(m.audio.file_name) if m.audio.file_name else f"audio_{ts}.mp3"
     if m.document:
-        return sanitize(m.document.file_name) if m.document.file_name else f"doc_{ts}"
+        if m.document.file_name:
+            return sanitize(m.document.file_name)
+        if (getattr(m.document, "mime_type", "") or "").lower().startswith("video/"):
+            return f"video_{ts}.mp4"
+        return f"doc_{ts}"
     if m.photo:
         return f"photo_{ts}.jpg"
     if m.voice:
@@ -557,6 +564,17 @@ def _build_download_name(m) -> str:
     if m.video_note:
         return f"video_note_{ts}.mp4"
     return f"file_{ts}"
+
+
+def _is_real_zip_archive(file_path: str | None = None, doc_name: str = "", doc_mime: str = "") -> bool:
+    """Return True strictly for .zip archives (never .docx/.xlsx/.pptx/.apk/.jar/.epub/.rar/.7z etc.)."""
+    name_ext = os.path.splitext(str(doc_name or ""))[1].lower()
+    path_ext = os.path.splitext(str(file_path or ""))[1].lower()
+    effective_ext = name_ext or path_ext
+    if effective_ext:
+        return effective_ext == ".zip"
+    mime_low = str(doc_mime or "").lower().strip()
+    return mime_low in ZIP_MIME_TYPES and bool(file_path and zipfile.is_zipfile(file_path))
 
 
 def _collect_extracted_files(dest_real: str) -> tuple[list[str], str | None]:
@@ -912,6 +930,7 @@ async def _upload_local_media(
     workers: int,
     kind: str = "auto",
     audio_meta: dict | None = None,
+    video_meta: dict | None = None,
     step_label: str = "⬆️ **Tumhare paas bhej rahi hoon…**",
     allow_split: bool = True,
     cancel_uid: int | None = None,
@@ -958,14 +977,38 @@ async def _upload_local_media(
     st = time.time()
     up_args = (c, d, p.id, st, step_label, fast_mode)
     temp_thumbs: list[str] = []
+    temp_media_files: list[str] = []
+    upload_path = file_path
 
     try:
         if is_video:
             backup_kind = "video"
-            mtd = await get_video_metadata(file_path)
-            dur, h, w = mtd['duration'], mtd['height'], mtd['width']
+            if os.path.splitext(upload_path)[1].lower() != ".mp4":
+                try:
+                    await c.edit_message_text(
+                        d, p.id, "🎬 __Video ko playable MP4 format mein ready kar rahi hoon, cutie~__"
+                    )
+                except Exception:
+                    pass
+                upload_path, is_remux_temp = await ensure_mp4_video(upload_path)
+                if is_remux_temp and upload_path:
+                    temp_media_files.append(upload_path)
+                st = time.time()
+                up_args = (c, d, p.id, st, step_label, fast_mode)
+            mtd = await get_video_metadata(upload_path)
+            vmeta = video_meta or {}
+            dur = int(mtd.get('duration') or 0)
+            h = int(mtd.get('height') or 0)
+            w = int(mtd.get('width') or 0)
+            if dur <= 1 and int(vmeta.get('duration') or 0) > 1:
+                dur = int(vmeta['duration'])
+            if w <= 1 and int(vmeta.get('width') or 0) > 1:
+                w = int(vmeta['width'])
+            if h <= 1 and int(vmeta.get('height') or 0) > 1:
+                h = int(vmeta['height'])
+            dur, h, w = max(1, dur), max(1, h), max(1, w)
             backup_dur, backup_h, backup_w = dur, h, w
-            vid_thumb = th or await screenshot(file_path, dur, d)
+            vid_thumb = th or await screenshot(upload_path, dur, d)
             backup_thumb = vid_thumb
             if vid_thumb and vid_thumb != f"{d}.jpg":
                 temp_thumbs.append(vid_thumb)
@@ -976,7 +1019,8 @@ async def _upload_local_media(
             if use_parallel_up:
                 try:
                     await _call_with_floodwait(lambda: fast_send_media(
-                        c, tcid, file_path, thumb=vid_thumb,
+                        c, tcid, upload_path, thumb=vid_thumb,
+                        mime_type="video/mp4",
                         attributes=[
                             raw.types.DocumentAttributeVideo(
                                 duration=int(dur or 1),
@@ -996,7 +1040,8 @@ async def _upload_local_media(
             if not sent_fast:
                 await _send_with_safe_caption(
                     lambda kw: c.send_video(
-                        tcid, video=file_path, thumb=vid_thumb, width=w, height=h, duration=dur,
+                        tcid, video=upload_path, thumb=vid_thumb, width=w, height=h, duration=dur,
+                        supports_streaming=True,
                         progress=prog, progress_args=up_args, **_thread_kw(c.send_video, rtmid), **kw
                     ),
                     cap_text,
@@ -1100,7 +1145,7 @@ async def _upload_local_media(
         await backup_media_to_log_group(
             X,
             backup_uid,
-            file_path=file_path,
+            file_path=upload_path,
             thumb_path=backup_thumb,
             duration=backup_dur,
             width=backup_w,
@@ -1123,6 +1168,12 @@ async def _upload_local_media(
             if tpath and os.path.exists(tpath):
                 try:
                     os.remove(tpath)
+                except Exception:
+                    pass
+        for mpath in temp_media_files:
+            if mpath and mpath != file_path and os.path.exists(mpath):
+                try:
+                    os.remove(mpath)
                 except Exception:
                     pass
 
@@ -1163,17 +1214,30 @@ async def process_msg(
             doc_obj = getattr(m, "document", None)
             doc_name = (getattr(doc_obj, "file_name", "") or "").lower()
             doc_mime = (getattr(doc_obj, "mime_type", "") or "").lower()
+            doc_ext = os.path.splitext(doc_name)[1].lower()
             is_zip_doc = bool(
                 doc_obj is not None
-                and (
-                    doc_name.endswith(".zip")
-                    or doc_mime in {"application/zip", "application/x-zip-compressed", "application/x-zip", "multipart/x-zip"}
-                )
+                and (doc_ext == ".zip" or (not doc_ext and doc_mime in ZIP_MIME_TYPES))
             )
             user_tier = await get_user_access_tier(uid)
             cur_settings = await get_bot_settings()
+            vid_obj = getattr(m, "video", None)
+            vid_name = (getattr(vid_obj, "file_name", "") or "").lower()
+            vid_mime = (getattr(vid_obj, "mime_type", "") or "").lower()
             is_video_msg = bool(
-                m.video or (doc_obj is not None and os.path.splitext(doc_name)[1].lower() in VIDEO_EXTENSIONS)
+                vid_obj
+                or (
+                    doc_obj is not None
+                    and (doc_ext in VIDEO_EXTENSIONS or doc_mime.startswith("video/"))
+                )
+            )
+            is_doc_video = bool(doc_obj is not None and is_video_msg)
+            is_non_mp4_video = bool(
+                vid_obj is not None
+                and (
+                    (vid_name and os.path.splitext(vid_name)[1].lower() not in ("", ".mp4"))
+                    or (vid_mime and vid_mime != "video/mp4")
+                )
             )
             need_freemium_wm = bool(
                 is_video_msg
@@ -1182,7 +1246,14 @@ async def process_msg(
                 and cur_settings.get("freemium_watermark_text")
             )
 
-            if lt == 'public' and not emp.get(i, False) and not (zip_extract and is_zip_doc) and not need_freemium_wm:
+            if (
+                lt == 'public'
+                and not emp.get(i, False)
+                and not (zip_extract and is_zip_doc)
+                and not need_freemium_wm
+                and not is_doc_video
+                and not is_non_mp4_video
+            ):
                 sent_ok = await _call_with_floodwait(lambda: send_direct(c, m, tcid, ft, rtmid))
                 if sent_ok:
                     if not m.sticker:
@@ -1234,10 +1305,7 @@ async def process_msg(
                 return 'Failed.'
 
             th = thumbnail(d)
-            file_ext = os.path.splitext(f)[1].lower()
-            should_try_zip = zip_extract and (
-                is_zip_doc or file_ext == '.zip' or (doc_obj is not None and zipfile.is_zipfile(f))
-            )
+            should_try_zip = zip_extract and _is_real_zip_archive(f, doc_name=doc_name, doc_mime=doc_mime)
 
             if should_try_zip:
                 zip_source_name = (
@@ -1327,7 +1395,10 @@ async def process_msg(
                 f = await rename_file(f, d, p)
 
             await c.edit_message_text(d, p.id, '💋 __Bas ab tumhe bhejne ke liye ready kar rahi hoon~__')
-            if m.video or (m.document and os.path.splitext(f)[1].lower() in VIDEO_EXTENSIONS):
+            if m.video or (
+                m.document
+                and (os.path.splitext(f)[1].lower() in VIDEO_EXTENSIONS or doc_mime.startswith("video/"))
+            ):
                 kind = "video"
             elif m.video_note:
                 kind = "video_note"
@@ -1350,6 +1421,15 @@ async def process_msg(
                 if audio_obj is not None
                 else None
             )
+            video_meta = (
+                {
+                    "duration": int(getattr(vid_obj, "duration", 0) or 0),
+                    "width": int(getattr(vid_obj, "width", 0) or 0),
+                    "height": int(getattr(vid_obj, "height", 0) or 0),
+                }
+                if vid_obj is not None
+                else None
+            )
             return await _upload_local_media(
                 c,
                 tcid,
@@ -1363,6 +1443,7 @@ async def process_msg(
                 workers=workers,
                 kind=kind,
                 audio_meta=audio_meta,
+                video_meta=video_meta,
                 cancel_uid=uid,
             )
 
